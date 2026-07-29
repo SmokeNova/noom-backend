@@ -1,4 +1,11 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", "test", "dist", "**/*spec.ts"]
+  // Scoped to `src` so the emitted rootDir stays there and `dist/main.js` lands
+  // where `start:prod` expects it. Widening this (letting `drizzle.config.ts` or
+  // `api/` in) silently shifts every output down a level into `dist/src/`.
+  //
+  // `api/index.ts` is deliberately absent: Vercel's @vercel/node runtime compiles
+  // that entrypoint itself, tracing its imports into `src/`.
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist", "test", "**/*.spec.ts"]
 }

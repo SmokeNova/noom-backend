@@ -1,0 +1,243 @@
+import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+} from '@aws-sdk/client-s3';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { S3StorageProvider, type S3StorageOptions } from './s3-storage.provider';
+
+// Presigning would otherwise hit the credential chain and produce unstable URLs.
+// The fake echoes the command name and part number so tests can assert on both.
+vi.mock('@aws-sdk/s3-request-presigner', () => ({
+  getSignedUrl: vi.fn(
+    (
+      _client: unknown,
+      command: { constructor: { name: string }; input: { PartNumber?: number } },
+    ) =>
+      Promise.resolve(
+        `https://signed.test/${command.constructor.name}?part=${command.input.PartNumber ?? 0}`,
+      ),
+  ),
+}));
+
+const OPTIONS: S3StorageOptions = {
+  provider: 'b2',
+  endpoint: 'https://s3.us-west-004.backblazeb2.com',
+  region: 'us-west-004',
+  accessKeyId: 'key-id',
+  secretAccessKey: 'key-secret',
+  bucket: 'noom-media',
+  forcePathStyle: false,
+};
+
+function build(sendImpl: (command: unknown) => Promise<unknown>) {
+  const provider = new S3StorageProvider(OPTIONS);
+  const send = vi.fn(sendImpl);
+  // Replace the transport, keep the command construction under test.
+  Reflect.set(provider, 'client', { send });
+  return { provider, send };
+}
+
+const notFound = () => {
+  const error = new Error('Not Found');
+  error.name = 'NotFound';
+  return Promise.reject(error);
+};
+
+describe('S3StorageProvider', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('reports the configured provider name', () => {
+    expect(new S3StorageProvider(OPTIONS).name).toBe('b2');
+  });
+
+  it('sets checksums to WHEN_REQUIRED, which Backblaze B2 needs', async () => {
+    // Without this the SDK adds x-amz-checksum-crc32 and B2 rejects UploadPart
+    // with an opaque 400. Assert on the resolved client config so an SDK upgrade
+    // flipping the default cannot silently break uploads. The SDK stores these
+    // as provider functions, hence the call.
+    const provider = new S3StorageProvider(OPTIONS);
+    const client = Reflect.get(provider, 'client') as {
+      config: {
+        requestChecksumCalculation: () => Promise<string>;
+        responseChecksumValidation: () => Promise<string>;
+      };
+    };
+
+    await expect(client.config.requestChecksumCalculation()).resolves.toBe('WHEN_REQUIRED');
+    await expect(client.config.responseChecksumValidation()).resolves.toBe('WHEN_REQUIRED');
+  });
+
+  it('points at the configured endpoint and bucket', async () => {
+    const provider = new S3StorageProvider(OPTIONS);
+    const client = Reflect.get(provider, 'client') as {
+      config: { region: () => Promise<string> };
+    };
+
+    await expect(client.config.region()).resolves.toBe('us-west-004');
+    expect(Reflect.get(provider, 'bucket')).toBe('noom-media');
+  });
+
+  describe('createMultipart', () => {
+    it('returns the upload id', async () => {
+      const { provider, send } = build(() => Promise.resolve({ UploadId: 'upload-1' }));
+
+      await expect(provider.createMultipart('videos/v1/source.mp4', 'video/mp4')).resolves.toEqual({
+        uploadId: 'upload-1',
+      });
+      expect(send.mock.calls[0][0]).toBeInstanceOf(CreateMultipartUploadCommand);
+    });
+
+    it('throws rather than returning an empty id', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      await expect(provider.createMultipart('k', 'video/mp4')).rejects.toThrow(/no UploadId/);
+    });
+  });
+
+  describe('signPartUrls', () => {
+    it('mints exactly one url per requested part number', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      const urls = await provider.signPartUrls('k', 'upload-1', [1, 2, 3]);
+
+      expect(urls).toHaveLength(3);
+      expect(urls.map((u) => u.partNumber)).toEqual([1, 2, 3]);
+      expect(urls[0].url).toContain('UploadPartCommand');
+    });
+
+    it('mints nothing for an empty request', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      await expect(provider.signPartUrls('k', 'upload-1', [])).resolves.toEqual([]);
+    });
+  });
+
+  describe('completeMultipart', () => {
+    it('sorts parts ascending regardless of what the client sends', async () => {
+      // S3 and B2 both reject out-of-order parts, and the client uploads with
+      // concurrency, so arrival order is not part order.
+      const { provider, send } = build(() => Promise.resolve({}));
+
+      await provider.completeMultipart('k', 'upload-1', [
+        { partNumber: 3, etag: '"c"' },
+        { partNumber: 1, etag: '"a"' },
+        { partNumber: 2, etag: '"b"' },
+      ]);
+
+      const command = send.mock.calls[0][0] as CompleteMultipartUploadCommand;
+      expect(command.input.MultipartUpload?.Parts?.map((p) => p.PartNumber)).toEqual([1, 2, 3]);
+      expect(command.input.MultipartUpload?.Parts?.map((p) => p.ETag)).toEqual([
+        '"a"',
+        '"b"',
+        '"c"',
+      ]);
+    });
+
+    it('does not mutate the caller array', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      const parts = [
+        { partNumber: 2, etag: '"b"' },
+        { partNumber: 1, etag: '"a"' },
+      ];
+
+      await provider.completeMultipart('k', 'upload-1', parts);
+      expect(parts[0].partNumber).toBe(2);
+    });
+  });
+
+  it('aborts a multipart upload', async () => {
+    const { provider, send } = build(() => Promise.resolve({}));
+    await provider.abortMultipart('k', 'upload-1');
+    expect(send.mock.calls[0][0]).toBeInstanceOf(AbortMultipartUploadCommand);
+  });
+
+  describe('head', () => {
+    it('returns the authoritative size the byte ledger is written from', async () => {
+      const { provider, send } = build(() =>
+        Promise.resolve({ ContentLength: 98_765, ContentType: 'video/mp4', ETag: '"abc"' }),
+      );
+
+      await expect(provider.head('videos/v1/source.mp4')).resolves.toEqual({
+        sizeBytes: 98_765,
+        contentType: 'video/mp4',
+        etag: '"abc"',
+      });
+      expect(send.mock.calls[0][0]).toBeInstanceOf(HeadObjectCommand);
+    });
+
+    it('returns null for a missing key rather than throwing', async () => {
+      const { provider } = build(notFound);
+      await expect(provider.head('missing')).resolves.toBeNull();
+    });
+
+    it('treats a bare 404 as missing, which is how B2 answers', async () => {
+      const { provider } = build(() =>
+        Promise.reject(Object.assign(new Error('nope'), { $metadata: { httpStatusCode: 404 } })),
+      );
+      await expect(provider.head('missing')).resolves.toBeNull();
+    });
+
+    it('rethrows a real failure instead of pretending the object is absent', async () => {
+      // Swallowing a 403 here would let the ledger record a zero-byte object.
+      const { provider } = build(() =>
+        Promise.reject(
+          Object.assign(new Error('cap_exceeded'), { $metadata: { httpStatusCode: 403 } }),
+        ),
+      );
+      await expect(provider.head('k')).rejects.toThrow(/cap_exceeded/);
+    });
+
+    it('reports zero when the provider omits ContentLength', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      await expect(provider.head('k')).resolves.toMatchObject({ sizeBytes: 0 });
+    });
+  });
+
+  it('deletes an object', async () => {
+    const { provider, send } = build(() => Promise.resolve({}));
+    await provider.delete('thumbs/v1.jpg');
+    expect(send.mock.calls[0][0]).toBeInstanceOf(DeleteObjectCommand);
+  });
+
+  describe('bucketUsage', () => {
+    it('sums a single page', async () => {
+      const { provider, send } = build(() =>
+        Promise.resolve({ Contents: [{ Size: 100 }, { Size: 250 }], IsTruncated: false }),
+      );
+
+      await expect(provider.bucketUsage()).resolves.toEqual({ totalBytes: 350, objectCount: 2 });
+      expect(send.mock.calls[0][0]).toBeInstanceOf(ListObjectsV2Command);
+    });
+
+    it('follows the continuation token across pages', async () => {
+      // The reconcile job is the outer safety net for the storage budget; if it
+      // stopped after 1000 objects it would under-report and never trip.
+      const pages = [
+        { Contents: [{ Size: 1000 }], IsTruncated: true, NextContinuationToken: 'page-2' },
+        { Contents: [{ Size: 2000 }], IsTruncated: true, NextContinuationToken: 'page-3' },
+        { Contents: [{ Size: 3000 }], IsTruncated: false },
+      ];
+      let call = 0;
+      const { provider, send } = build(() => Promise.resolve(pages[call++]));
+
+      await expect(provider.bucketUsage()).resolves.toEqual({ totalBytes: 6000, objectCount: 3 });
+      expect(send).toHaveBeenCalledTimes(3);
+      expect((send.mock.calls[1][0] as ListObjectsV2Command).input.ContinuationToken).toBe(
+        'page-2',
+      );
+    });
+
+    it('reports zero for an empty bucket', async () => {
+      const { provider } = build(() => Promise.resolve({ IsTruncated: false }));
+      await expect(provider.bucketUsage()).resolves.toEqual({ totalBytes: 0, objectCount: 0 });
+    });
+
+    it('counts an object with no reported size without corrupting the total', async () => {
+      const { provider } = build(() =>
+        Promise.resolve({ Contents: [{ Size: 100 }, {}], IsTruncated: false }),
+      );
+      await expect(provider.bucketUsage()).resolves.toEqual({ totalBytes: 100, objectCount: 2 });
+    });
+  });
+});

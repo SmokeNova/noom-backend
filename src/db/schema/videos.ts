@@ -1,0 +1,75 @@
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core';
+import { user } from './auth';
+import { folders } from './folders';
+import { transcriptStatus, videoStatus, visibility } from './enums';
+
+export const videos = pgTable(
+  'videos',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /**
+     * Public URL identifier — deliberately NOT the uuid, so published ids are
+     * neither guessable nor enumerable. 22 chars of url-safe randomness.
+     */
+    slug: varchar('slug', { length: 22 }).notNull().unique(),
+
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    folderId: uuid('folder_id').references(() => folders.id, { onDelete: 'set null' }),
+
+    title: varchar('title', { length: 200 }).notNull().default('Untitled recording'),
+    description: text('description'),
+
+    status: videoStatus('status').notNull().default('draft'),
+    visibility: visibility('visibility').notNull().default('link'),
+    passwordHash: text('password_hash'), // argon2id, null = no password
+    allowComments: boolean('allow_comments').notNull().default(true),
+    allowDownload: boolean('allow_download').notNull().default(false),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+
+    // ── storage ────────────────────────────────────────────────────────────
+    storageKey: text('storage_key').notNull(), // videos/{id}/source.mp4
+    thumbnailKey: text('thumbnail_key'), // thumbs/{id}.jpg
+    uploadId: text('upload_id'), // multipart id, cleared on complete
+
+    // ── media metadata ─────────────────────────────────────────────────────
+    mimeType: varchar('mime_type', { length: 60 }).notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull().default(0),
+    durationMs: integer('duration_ms').notNull().default(0),
+    width: integer('width'),
+    height: integer('height'),
+    recordingMode: varchar('recording_mode', { length: 20 }), // screen|window|tab|camera
+    hasAudio: boolean('has_audio').notNull().default(true),
+    hasCamera: boolean('has_camera').notNull().default(false),
+
+    // ── AI (§12) ───────────────────────────────────────────────────────────
+    transcriptStatus: transcriptStatus('transcript_status').notNull().default('none'),
+    summary: text('summary'),
+    aiTitleSuggested: varchar('ai_title_suggested', { length: 200 }),
+
+    // ── denormalized counters ──────────────────────────────────────────────
+    viewCount: integer('view_count').notNull().default(0),
+    uniqueViewCount: integer('unique_view_count').notNull().default(0),
+    commentCount: integer('comment_count').notNull().default(0),
+
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('videos_owner_created_idx').on(t.ownerId, t.createdAt.desc()),
+    index('videos_folder_idx').on(t.folderId),
+    index('videos_status_idx').on(t.status),
+  ],
+);
