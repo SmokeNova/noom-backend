@@ -21,7 +21,12 @@ const booleanish = z
 
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  // 4000, not 3000 — the Next.js web app owns 3000 in local development.
+  /**
+   * 4000 locally — the Next.js web app owns 3000. In production Render injects
+   * `PORT` (10000 by default) and routes to it, so this default must stay a
+   * default: pinning the port in the service config is how a Render deploy ends
+   * up hanging at "in progress" with a healthy-looking process inside.
+   */
   PORT: z.coerce.number().int().positive().default(4000),
   LOG_LEVEL: z.enum(['error', 'warn', 'log', 'debug', 'verbose']).default('log'),
 
@@ -76,7 +81,19 @@ export const envSchema = z.object({
   UPSTASH_REDIS_REST_URL: z.string().url().optional(),
   UPSTASH_REDIS_REST_TOKEN: z.string().min(1).optional(),
 
-  // ── Cron + misc ──────────────────────────────────────────────────────────
+  // ── Scheduled jobs + misc ────────────────────────────────────────────────
+  /**
+   * Only needed if a scheduled job is triggered over HTTP from outside.
+   *
+   * It no longer is by default: on Render the API is a long-lived process, so
+   * §15.3's jobs run in-process on `@nestjs/schedule` with no endpoint and no
+   * shared secret to leak. The one job that may still want an external trigger
+   * is the storage reconcile, which §2.6.4 deliberately wants running *outside*
+   * the ledger it audits — hence keeping this here rather than deleting it.
+   *
+   * Not in `prodRequired`: an unset value means "no externally-triggered job",
+   * which is a valid and currently correct configuration.
+   */
   CRON_SECRET: z.string().min(16).optional(),
   /** Salt for the daily-rotating IP hash on view rows — never store raw IPs. */
   IP_HASH_SALT: z.string().min(16).optional(),
@@ -93,7 +110,6 @@ export type Env = z.infer<typeof envSchema>;
  */
 const prodRequired = [
   'PROXY_SHARED_SECRET',
-  'CRON_SECRET',
   'IP_HASH_SALT',
 ] as const satisfies readonly (keyof Env)[];
 

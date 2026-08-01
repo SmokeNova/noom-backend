@@ -7,9 +7,9 @@ import { AppModule } from './app.module';
 import { requestIdMiddleware } from './common/request-id.middleware';
 
 /**
- * One place that configures the Nest app, shared by the local server
- * (`main.ts`) and the Vercel function (`api/index.ts`), so the two can never
- * drift on security middleware.
+ * One place that configures the Nest app, shared by `main.ts` and the e2e
+ * suite, so the process under test can never drift from the deployed one on
+ * security middleware.
  */
 export function configureApp(app: INestApplication): INestApplication {
   // First, so even a router-level 404 carries an id it can be traced by.
@@ -38,6 +38,10 @@ export function configureApp(app: INestApplication): INestApplication {
     next();
   });
 
+  // Load-bearing now that this is a long-lived process: Render sends SIGTERM
+  // before replacing the instance on every deploy, and this is what gives
+  // `DatabaseModule.onApplicationShutdown` a chance to drain the pool instead
+  // of leaving Neon to time out abandoned connections.
   app.enableShutdownHooks();
   return app;
 }
@@ -60,8 +64,9 @@ function installBodyParsers(server: Express): void {
 }
 
 /**
- * Builds the Express app that Vercel invokes. Kept separate from `main.ts` so the
- * serverless entrypoint can cache the result across warm invocations.
+ * Builds the fully configured Express app without listening on a port. Kept
+ * separate from `main.ts` so tests can drive the same app through Supertest,
+ * and so `main.ts` stays small enough to read as the deployment contract.
  */
 export async function createExpressApp(): Promise<Express> {
   const server = express();

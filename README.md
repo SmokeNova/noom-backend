@@ -28,7 +28,7 @@ upload, sharing, comments, views, transcripts, folders) are not built yet — se
 | Rate limiting  | Upstash Redis (`@upstash/ratelimit`) sliding window                      |
 | Errors         | Sentry                                                                   |
 | Tests          | Vitest + Supertest                                                       |
-| Hosting        | Vercel serverless function                                               |
+| Hosting        | **Render** free web service — one long-lived Node process                |
 
 Everything runs on free tiers, with no purchased domain.
 
@@ -37,18 +37,18 @@ Everything runs on free tiers, with no purchased domain.
 ## Architecture in five points
 
 **1. The browser never talks to this API directly.** It calls the Next.js app, which proxies
-`/api/*` here server-to-server. That is not a stylistic choice: `vercel.app` is on the Public
-Suffix List, so two `*.vercel.app` hosts are _cross-site_ and a session cookie set by this host
-would be third-party — blocked outright by Safari. Collapsing to one origin makes the cookie
-host-only and first-party in every browser (§2.4.2).
+`/api/*` here server-to-server. That is not a stylistic choice: the web app is on `vercel.app` and
+this API is on `onrender.com`, two entirely different sites, so a session cookie set by this host
+would be third-party — blocked outright by Safari and on its way out everywhere else. Collapsing
+to one origin makes the cookie host-only and first-party in every browser (§2.4.2).
 
 Consequences visible in this repo: CORS is disabled (`origin: false`), a `ProxyGuard` rejects
 anything missing `x-proxy-secret`, and `X-Robots-Tag: noindex` is set on every response.
 
 **2. Video bytes never transit this API.** The browser uploads directly to B2 through presigned
 multipart URLs and streams playback from presigned GETs. Every request here is a short metadata
-operation, which is what makes a 10-second serverless function limit a non-issue — and what makes
-the whole thing free.
+operation — which is what lets the whole thing run inside a 512 MB / 0.1 CPU free instance, and
+what makes it free at all.
 
 **3. Storage is governed by us, not by the provider.** The free tier is 10 GB; we budget 8 GiB and
 keep a global byte ledger with a reservation-based admission gate, so N concurrent uploads cannot
@@ -99,23 +99,24 @@ link.
 | Plan says                                            | We do                                                     | Why                                                                                                                                                                                                                                                                                                        |
 | ---------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cloudflare R2                                        | **Backblaze B2**                                          | R2 requires a card on file and has no spend cap — crossing 10 GB bills you. B2 needs no card and enforces **daily dollar caps**, returning `403 cap_exceeded` instead of a charge. Same 10 GB free storage. The cost: egress is 3× stored bytes/month (~24 GB at our budget) rather than unlimited (§2.7). |
-| Drizzle `neon-http` driver                           | **`pg` (node-postgres)**                                  | The storage governor's admission gate needs a real interactive transaction (`SELECT … FOR UPDATE` on `app_state`, then conditional writes). `neon-http` is one statement per round trip and cannot express that. Point `DATABASE_URL` at Neon's **pooled** endpoint and keep `max: 1`.                     |
+| Drizzle `neon-http` driver                           | **`pg` (node-postgres)**                                  | The storage governor's admission gate needs a real interactive transaction (`SELECT … FOR UPDATE` on `app_state`, then conditional writes). `neon-http` is one statement per round trip and cannot express that. Point `DATABASE_URL` at Neon's **pooled** endpoint.                                       |
 | Nightly reconcile via Cloudflare GraphQL Analytics   | **`ListObjectsV2` sum** (`StorageProvider.bucketUsage()`) | B2 has no equivalent analytics API. Summing object sizes is provider-agnostic, needs no extra credential, and costs one Class C transaction per 1000 objects.                                                                                                                                              |
 | pnpm monorepo with `packages/db` + `packages/shared` | **Two standalone repos**                                  | Frontend and backend are separate repositories here. Shared constants (`QUOTAS`, `RECORDING`) live in `src/common/constants/` and are mirrored on the frontend; that duplication is the price of the split, and `quotas.spec.ts` asserts the arithmetic so a drift shows up as a failing test.             |
 | `@better-auth/cli generate` for the auth tables      | **A parity test** (`src/db/schema/auth.spec.ts`)          | The CLI loads a module-level `auth` export; ours is a `createAuth(db, env)` factory. The test compares our Drizzle tables against Better Auth's own `getAuthTables()` on every CI run, which beats remembering to re-run a generator after an upgrade.                                                     |
 | Google OAuth sign-in                                 | **Email + password only**                                 | Requirements changed. Removes the Google Cloud project, the consent screen, the redirect-URI registration and the account-linking attack surface entirely; adds the obligation to store passwords correctly, which `src/auth/password.ts` discharges with Argon2id.                                        |
 | Class-validator `ValidationPipe` alongside Zod       | **Zod only**                                              | Running both breaks `createZodDto` classes — `ValidationPipe` sees no decorator metadata and, with `whitelist: true`, strips every property. Use `.strict()` on request schemas for the same effect.                                                                                                       |
+| Vercel serverless function for the API               | **Render free web service**                               | Requirements changed. A long-lived process removes the serverless workarounds (module-scope caching, `max: 1` pool, no background work, a 10 s function ceiling) in exchange for one that is easy to fix: the free instance sleeps after 15 idle minutes, so an external pinger keeps it awake (§2.3).     |
 
 ---
 
 ## Layout
 
 ```
-api/index.ts               Vercel entrypoint — caches the app across warm invocations
+render.yaml                Render Blueprint — build/start commands, health check, env var names
 drizzle/                   Generated SQL migrations + one hand-written migration
 scripts/setup-bucket.ts    Applies bucket CORS + lifecycle rules (npm run storage:setup)
 src/
-├─ main.ts                 Local dev server
+├─ main.ts                 The entrypoint, everywhere — binds 0.0.0.0 on $PORT
 ├─ bootstrap.ts            Shared app factory (helmet, CORS, body parsers, middleware)
 ├─ instrument.ts           Sentry init — imported first, before anything else
 ├─ config/                 Zod env schema + global ConfigModule
@@ -126,18 +127,19 @@ src/
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
 ├─ ratelimit/              Upstash service, @RateLimit decorator, guard
 ├─ common/                 Exception filter, logging interceptor, ProxyGuard, ids, QUOTAS
-└─ health/                 GET /health — pings Postgres and object storage for real
+└─ health/                 GET /health (real probes) + GET /health/live (no dependencies)
 ```
 
 Feature modules (`videos/`, `upload/`, `comments/`, `views/`, `sharing/`, `transcripts/`,
-`folders/`, `cron/`) join `src/` as each phase below is built.
+`folders/`, `jobs/`) join `src/` as each phase below is built.
 
 ---
 
 ## Getting started
 
 Requires **Node ≥ 22.12** — `better-auth` is ESM-only, and this project is CommonJS, so it relies
-on Node's `require(esm)` support. Vercel's Node 22 runtime satisfies this.
+on Node's `require(esm)` support. Render's Node runtime satisfies this; pin it there with a
+`NODE_VERSION` environment variable if the default ever drifts below 22.12.
 
 ```bash
 npm install
@@ -154,11 +156,20 @@ directly.
 Verify:
 
 ```bash
-curl http://localhost:4000/health
+curl http://localhost:4000/health        # readiness — really pings Postgres and B2
+curl http://localhost:4000/health/live   # liveness — touches nothing
 ```
 
-`/health` returns **200** when Postgres and object storage both answer and **503** when either
-does not — with the body naming which probe failed, either way.
+There are two health endpoints and the split is deliberate:
+
+| Endpoint       | Probes        | Answers                                      | Who calls it                                     |
+| -------------- | ------------- | -------------------------------------------- | ------------------------------------------------ |
+| `/health`      | Postgres + B2 | 200, or **503** naming the probe that failed | Humans, dashboards, the status widget            |
+| `/health/live` | Nothing       | 200 always, while the process is up          | The keep-alive pinger, and Render's health check |
+
+`/health/live` must stay dependency-free. It is hit every 10 minutes forever, and a database query
+there would hold Neon's compute awake around the clock — roughly 186 CU-hours against a 100
+CU-hour monthly allowance. See "Keeping the free instance awake" under Deployment.
 
 ### Scripts
 
@@ -179,16 +190,25 @@ does not — with the body naming which probe failed, either way.
 
 ## What you need to provision
 
-Four accounts. Only the first two are required to boot; the rest can wait. There is **no Google
+Five accounts. Only the first two are required to boot; the rest can wait. There is **no Google
 Cloud project to create** — that requirement disappeared with OAuth.
 
 ### 1. Neon — Postgres (required)
 
-1. Create a project at [neon.tech](https://neon.tech) (free plan: 0.5 GB, scale-to-zero).
-2. Copy the **pooled** connection string — the host containing `-pooler`.
-3. → `DATABASE_URL`
+1. Create a project at [neon.tech](https://neon.tech) (free plan: 0.5 GB storage, **100 CU-hours
+   per month**, compute suspends after 5 idle minutes).
+2. Pick the region closest to where the API will run, and set Render's region to match — a
+   mismatch adds a cross-continent round trip to every query.
+3. Copy the **pooled** connection string — the host containing `-pooler`.
+4. → `DATABASE_URL`
 
-> The unpooled string also works but opens a fresh connection per invocation. Use the pooled one.
+> The unpooled string also works but skips PgBouncer. Use the pooled one.
+
+> **The 100 CU-hour allowance is the tightest budget in this project**, tighter than Render's 750
+> instance hours. At the 0.25 CU minimum it buys ~400 hours of _awake_ compute against a 744-hour
+> month, so the database has to be allowed to sleep. Two consequences already baked into the code:
+> the keep-alive pinger hits `/health/live` and never `/health`, and the `pg` pool closes idle
+> connections after 10 s so an open socket cannot hold the compute up.
 
 ### 2. Backblaze B2 — object storage (required)
 
@@ -216,7 +236,7 @@ Cloud project to create** — that requirement disappeared with OAuth.
 #### What `storage:setup` configures, and why both parts matter
 
 **CORS rules.** The browser uploads video parts _directly_ to B2 — that is what keeps a 150 MB
-upload away from a 10-second serverless function. A cross-origin `PUT` is blocked unless the
+upload away from a 512 MB API instance. A cross-origin `PUT` is blocked unless the
 bucket allows it. The rule permits `GET`/`PUT`/`HEAD` from your web origins and, critically,
 **exposes the `ETag` header**. This is the step everyone misses: `CompleteMultipartUpload` must
 send back the ETag of every part, the browser receives those on the `PUT` responses, but
@@ -233,16 +253,52 @@ quietly eat the free tier the storage governor exists to protect (§8.2).
 > script says so and continues; set the rule by hand under **Bucket Settings → Lifecycle
 > Settings**. The CORS half will already have been applied.
 
-### 3. Upstash — Redis (optional locally, required in production)
+### 3. Render — hosting (required to deploy; nothing to do for local development)
+
+1. Sign up at [render.com](https://render.com). **No card needed** for the free tier.
+2. **Blueprints → New Blueprint Instance**, pointed at this repository. `render.yaml` supplies the
+   build and start commands, the region, and the health check path; you only fill in the secrets
+   it marks `sync: false`.
+3. Set `PUBLIC_ORIGIN` to the deployed web app's origin, not this service's.
+4. Do **not** set `PORT` — Render injects it.
+
+Free-tier facts worth knowing before you rely on it: 512 MB RAM, 0.1 CPU, one instance (no
+scaling), no persistent disk, and **750 instance hours per workspace per month**. A 31-day month
+is 744 hours, so a single always-on service fits with about six hours to spare — which means one
+free service, and only one. A second one left running eats into the same pool and both get
+suspended for the rest of the month.
+
+### 4. A keep-alive pinger (required in production)
+
+Render spins a free web service down after **15 minutes** without inbound traffic, and the next
+request pays ~1 minute of spin-up. Pick any free scheduler and have it `GET`
+`https://<your-api>.onrender.com/health/live` every **10 minutes**:
+
+- **[cron-job.org](https://cron-job.org)** — free, intervals down to 1 minute, no card.
+- **[UptimeRobot](https://uptimerobot.com)** — free, 5-minute intervals, and you get downtime
+  alerts as a bonus.
+
+Two options that look right and are not:
+
+- **Render's own cron jobs** carry a $1/month minimum per cron service, so they are not free.
+- **GitHub Actions `schedule`** is free but explicitly best-effort — runs are regularly delayed
+  well past 15 minutes under load, and scheduled workflows are disabled automatically after 60
+  days of repository inactivity. Both failure modes are silent.
+
+This is not a nicety. The web app proxies to this API server-to-server, so a sleeping backend
+does not show up as a slow page — the proxy's own request times out first and the user gets a 504. Point the monitor at `/health/live`, never `/health`, for the Neon reason above.
+
+### 5. Upstash — Redis (optional locally, recommended in production)
 
 1. Create a Redis database at [upstash.com](https://upstash.com) (free: 500k commands/month).
 2. Copy the **REST** URL and token → `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`.
 
-Left unset, rate limiting logs a warning at boot and allows everything. `NODE_ENV=production`
-still boots without it, but do set it — serverless invocations share no memory, so Redis is the
-only place a cross-instance counter can live.
+Left unset, rate limiting logs a warning at boot and allows everything. With a single always-on
+instance an in-process counter would now technically work — but Render restarts and every deploy
+reset process memory, and a rate limit on a password endpoint that forgets itself on each deploy
+is not much of a rate limit. Redis also keeps the door open to more than one instance later.
 
-### 4. Sentry (optional)
+### 6. Sentry (optional)
 
 Create a Node project → copy the DSN → `SENTRY_DSN`. Unset means the SDK no-ops.
 
@@ -251,12 +307,15 @@ Create a Node project → copy the DSN → `SENTRY_DSN`. Unset means the SDK no-
 ```bash
 openssl rand -base64 32   # BETTER_AUTH_SECRET
 openssl rand -hex 24      # PROXY_SHARED_SECRET  (must match the web app)
-openssl rand -hex 24      # CRON_SECRET
 openssl rand -hex 24      # IP_HASH_SALT
 ```
 
-`PROXY_SHARED_SECRET`, `CRON_SECRET` and `IP_HASH_SALT` are optional in development and
-**required** when `NODE_ENV=production` — `validateEnv` refuses to boot without them.
+`PROXY_SHARED_SECRET` and `IP_HASH_SALT` are optional in development and **required** when
+`NODE_ENV=production` — `validateEnv` refuses to boot without them.
+
+`CRON_SECRET` is no longer needed. Scheduled jobs run in-process now that this is a long-lived
+server (§15.3), so there is no endpoint for a secret to guard. The variable is still read, for the
+day a job is deliberately moved back out of the process.
 
 Rotating `BETTER_AUTH_SECRET` signs everyone out. It does **not** invalidate stored passwords —
 those are salted Argon2id hashes and carry no dependency on it.
@@ -309,16 +368,48 @@ red build reaches CI.
 
 ## Deployment
 
-Deploy as a **separate Vercel project** from the frontend. `api/index.ts` is the entrypoint;
-`vercel.json` rewrites everything to it. The app instance is cached at module scope, so warm
-invocations skip the Nest bootstrap entirely (cold start ~200–400 ms).
+A **Render free web service**, deployed from `render.yaml`: `npm ci && npm run build`, started with
+`node dist/main.js`. One ordinary long-lived Node process — no serverless shim, no bundler
+gymnastics, and what runs in production is what runs when you type `npm run start:dev`.
 
-Set every variable from `.env.example` in the Vercel project, with `PUBLIC_ORIGIN` pointing at the
-**web** deployment and `PROXY_SHARED_SECRET` matching it.
+Set every variable from `.env.example` in the Render dashboard, with `PUBLIC_ORIGIN` pointing at
+the **web** deployment and `PROXY_SHARED_SECRET` matching it. Leave `PORT` alone — Render injects
+it, and `main.ts` binds `0.0.0.0` on whatever it is given. Pinning it is the classic way to get a
+deploy that hangs at "in progress" with a perfectly healthy process inside.
 
-**The trade-off, stated plainly:** serverless means no long-lived process. No `@nestjs/schedule`
-cron, no in-memory caches, no queue workers. Nothing in the feature set needs them — scheduled
-jobs run as Vercel Cron hitting `CRON_SECRET`-guarded routes (§15.3).
+### Keeping the free instance awake
+
+Render spins a free service down after **15 idle minutes**. An external pinger hitting
+`/health/live` every 10 minutes prevents that; see provisioning step 4 for which service to use
+and which two tempting options do not work.
+
+Kept awake continuously, the service uses ~744 of the 750 free instance hours in a 31-day month.
+That fits, and it is the whole reason this is viable — but it fits _once_. The 750 hours are per
+workspace, not per service, so a second free service running alongside this one suspends both.
+
+**The pinger must hit `/health/live`, not `/health`.** `/health` queries Postgres, and Neon's free
+plan bills 100 CU-hours a month with a 5-minute suspend timer. A DB query every 10 minutes holds
+the compute awake permanently: ~186 CU-hours, so the database would be exhausted around the middle
+of the month. The keep-alive that saves the API would kill the database. `/health/live` touches
+nothing, and a unit test asserts it stays that way.
+
+### What the move off serverless bought
+
+The former Vercel deployment needed a module-scope app cache, a `max: 1` connection pool, no
+background work of any kind, and everything finished inside a 10-second function limit. All four
+constraints are gone:
+
+- a real connection pool (`max: 5`);
+- `@nestjs/schedule` for §15.3's jobs — in-process, no HTTP endpoint, no `CRON_SECRET`, and safe
+  to run unguarded precisely because the free plan cannot scale past one instance;
+- no request duration ceiling, which is what will make server-side transcript processing possible
+  in Phase 6 instead of impossible;
+- websockets and SSE become available if §10.4's polling ever proves inadequate.
+
+The price is 512 MB RAM and 0.1 CPU. Worth knowing: Argon2id is deliberately memory-hard at 19 MiB
+per hash, so concurrent sign-ins are the one workload that could pressure that ceiling, and each
+hash takes noticeably longer than the ~30 ms it does on a laptop. The rate limiter is what keeps
+concurrency bounded.
 
 ---
 
@@ -335,8 +426,12 @@ jobs run as Vercel Cron hitting `CRON_SECRET`-guarded routes (§15.3).
   treats `user.email` as an identity claim, so the blast radius is a junk account — but adding a
   transactional email provider is what closes this properly.
 - **Online password guessing.** `/auth/sign-in/email` is a guessing target in a way an OAuth
-  redirect never was. Better Auth's per-instance limiter is a backstop only; serverless
-  invocations share no memory, so configure Upstash before this is public.
+  redirect never was. Better Auth's per-instance limiter is a backstop only, and it forgets
+  everything on each deploy and each Render restart — configure Upstash before this is public.
+- **The keep-alive is a single point of failure.** If the pinger stops, the service sleeps, and
+  because the web app reaches it through a server-side proxy the symptom is a 504 rather than a
+  slow first load. Pick a pinger that alerts on failure (UptimeRobot does), and render the landing
+  page statically so a cold backend never blocks the first thing a visitor sees (§22.4).
 - **No edge caching.** Playback streams from origin on every view. Edge caching needs a custom
   domain, which the zero-cost constraint rules out. One-line fix if a domain ever appears.
 - **B2 egress is finite** (3× stored bytes/month, ~24 GB at an 8 GiB budget ≈ 250 plays of a 95 MB
@@ -363,4 +458,4 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
 - [ ] **Phase 5 — Comments & views.** Timestamped threads, reactions, view sessions, analytics.
 - [ ] **Phase 6 — Folders & library.** Tree, search, sort, pagination, quota meter.
 - [ ] **Phase 7 — AI.** Puter.js transcription, chapters, transcript search.
-- [ ] **Phase 8 — Hardening.** Cron jobs, CSP, error states, accessibility, docs.
+- [ ] **Phase 8 — Hardening.** In-process scheduled jobs, CSP, error states, accessibility, docs.

@@ -19,8 +19,10 @@ import type { Env } from '../../config/env.schema';
  * `AuthGuard` and `VideoAccessGuard`; anyone holding this secret still cannot
  * read another user's video.
  *
- * `/health` is exempt so uptime checks and the deploy pipeline work without the
- * secret.
+ * `/health` and everything under it are exempt so the deploy pipeline and the
+ * external keep-alive pinger (§2.3) work without holding the secret — neither
+ * goes through the web app, and putting a shared secret into a third-party
+ * cron service to ping a liveness endpoint would be a poor trade.
  */
 @Injectable()
 export class ProxyGuard implements CanActivate {

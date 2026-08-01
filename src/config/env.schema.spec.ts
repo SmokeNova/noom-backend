@@ -18,7 +18,6 @@ const prodExtras = {
   NODE_ENV: 'production',
   PUBLIC_ORIGIN: 'https://noom-web.vercel.app',
   PROXY_SHARED_SECRET: 'p'.repeat(16),
-  CRON_SECRET: 'c'.repeat(16),
   IP_HASH_SALT: 's'.repeat(16),
 };
 
@@ -87,14 +86,22 @@ describe('validateEnv', () => {
       expect(env.PROXY_SHARED_SECRET).toBe('p'.repeat(16));
     });
 
-    it.each(['PROXY_SHARED_SECRET', 'CRON_SECRET', 'IP_HASH_SALT'])(
-      'requires %s in production',
-      (key) => {
-        const partial = { ...base, ...prodExtras } as Record<string, unknown>;
-        delete partial[key];
-        expect(() => validateEnv(partial)).toThrow(new RegExp(key));
-      },
-    );
+    it.each(['PROXY_SHARED_SECRET', 'IP_HASH_SALT'])('requires %s in production', (key) => {
+      const partial = { ...base, ...prodExtras } as Record<string, unknown>;
+      delete partial[key];
+      expect(() => validateEnv(partial)).toThrow(new RegExp(key));
+    });
+
+    /**
+     * Scheduled jobs run in-process on Render (§15.3), so there is no endpoint
+     * for a secret to guard. Requiring it would force a meaningless value into
+     * the deployment, and a meaningless required secret is one people copy from
+     * a tutorial.
+     */
+    it('does not require CRON_SECRET, since no job is triggered over HTTP', () => {
+      const env = validateEnv({ ...base, ...prodExtras });
+      expect(env.CRON_SECRET).toBeUndefined();
+    });
 
     it('allows those same secrets to be absent in development', () => {
       expect(() => validateEnv({ ...base })).not.toThrow();

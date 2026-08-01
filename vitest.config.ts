@@ -24,7 +24,6 @@ export default defineConfig({
         'src/**/*.module.ts',
         'src/instrument.ts',
         'src/main.ts',
-        'api/**',
       ],
     },
   },

@@ -1,11 +1,9 @@
 {
   "extends": "./tsconfig.json",
   // Scoped to `src` so the emitted rootDir stays there and `dist/main.js` lands
-  // where `start:prod` expects it. Widening this (letting `drizzle.config.ts` or
-  // `api/` in) silently shifts every output down a level into `dist/src/`.
-  //
-  // `api/index.ts` is deliberately absent: Vercel's @vercel/node runtime compiles
-  // that entrypoint itself, tracing its imports into `src/`.
+  // where Render's start command expects it. Widening this (letting
+  // `drizzle.config.ts` or `scripts/` in) silently shifts every output down a
+  // level into `dist/src/`, and the deploy then fails with "cannot find module".
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "test", "**/*.spec.ts"]
 }

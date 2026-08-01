@@ -94,6 +94,22 @@ describe('Noom API (e2e)', () => {
     });
   });
 
+  describe('GET /health/live', () => {
+    it('reports the process as alive', async () => {
+      const res = await request(server()).get('/health/live').expect(200);
+      expect(res.body).toMatchObject({ status: 'alive', service: 'noom-api' });
+    });
+
+    /**
+     * The keep-alive pinger is a third-party cron service holding no secret, and
+     * Render polls this path too — both must work unauthenticated or the free
+     * instance sleeps and the deploy is marked unhealthy (§2.3).
+     */
+    it('answers without the proxy secret', async () => {
+      await request(server()).get('/health/live').expect(200);
+    });
+  });
+
   describe('security posture', () => {
     it('rejects a request that bypassed the proxy', async () => {
       const res = await request(server()).get('/').expect(403);

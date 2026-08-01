@@ -45,7 +45,7 @@ export default tseslint.config(
    * routing bucket configuration through a runtime port would be a fiction.
    */
   {
-    files: ['src/**/*.ts', 'api/**/*.ts'],
+    files: ['src/**/*.ts'],
     ignores: ['src/storage/**'],
     rules: {
       'no-restricted-imports': [

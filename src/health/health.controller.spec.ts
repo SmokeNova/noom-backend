@@ -21,13 +21,16 @@ const DEGRADED: HealthReport = {
   checks: { database: { status: 'error' }, storage: { status: 'ok', latencyMs: 40 } },
 };
 
-async function build(report: HealthReport): Promise<{ controller: HealthController }> {
+async function build(
+  report: HealthReport,
+): Promise<{ controller: HealthController; check: ReturnType<typeof vi.fn> }> {
+  const check = vi.fn().mockResolvedValue(report);
   const module: TestingModule = await Test.createTestingModule({
     controllers: [HealthController],
-    providers: [{ provide: HealthService, useValue: { check: vi.fn().mockResolvedValue(report) } }],
+    providers: [{ provide: HealthService, useValue: { check } }],
   }).compile();
 
-  return { controller: module.get(HealthController) };
+  return { controller: module.get(HealthController), check };
 }
 
 describe('HealthController', () => {
@@ -35,6 +38,39 @@ describe('HealthController', () => {
 
   beforeEach(() => {
     res = { status: vi.fn().mockReturnThis() } as unknown as Response;
+  });
+
+  describe('liveness', () => {
+    /**
+     * The assertion that protects the Neon budget. `/health/live` is hit every
+     * 10 minutes forever; if it ever grows a dependency probe, the compute
+     * never suspends and the free plan's 100 CU-hours are gone mid-month
+     * (§2.3). A reviewer adding "just a quick DB check" here breaks this test.
+     */
+    it('touches no dependency at all', async () => {
+      const { controller, check } = await build(OK);
+
+      controller.live();
+
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it('reports the process as alive, with uptime', async () => {
+      const { controller } = await build(OK);
+
+      const report = controller.live();
+
+      expect(report.status).toBe('alive');
+      expect(report.service).toBe('noom-api');
+      expect(report.uptimeSec).toBeGreaterThanOrEqual(0);
+      expect(Date.parse(report.timestamp)).not.toBeNaN();
+    });
+
+    it('is synchronous, so a pinger cannot be held open by a slow dependency', async () => {
+      const { controller } = await build(OK);
+
+      expect(controller.live()).not.toBeInstanceOf(Promise);
+    });
   });
 
   it('returns the report unchanged when healthy', async () => {
