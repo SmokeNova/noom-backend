@@ -21,7 +21,8 @@ const booleanish = z
 
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().positive().default(3001),
+  // 4000, not 3000 — the Next.js web app owns 3000 in local development.
+  PORT: z.coerce.number().int().positive().default(4000),
   LOG_LEVEL: z.enum(['error', 'warn', 'log', 'debug', 'verbose']).default('log'),
 
   // ── Database (Neon serverless Postgres) ──────────────────────────────────
@@ -31,18 +32,22 @@ export const envSchema = z.object({
   // 32 bytes base64 is 44 chars; 32 is the floor Better Auth will accept.
   BETTER_AUTH_SECRET: z.string().min(32),
   /**
-   * The origin the BROWSER uses — the Next.js app, not this deployment.
-   * Better Auth builds OAuth callback URLs from it and they have to be
-   * publicly reachable. See IMPLEMENTATION_PLAN §2.4.2.
+   * The origin the BROWSER uses — the Next.js app on :3000, not this
+   * deployment on :4000. Better Auth checks `Origin` headers against it.
+   * See IMPLEMENTATION_PLAN §2.4.2.
    */
   PUBLIC_ORIGIN: z.string().url(),
-  BETTER_AUTH_BASE_PATH: z.string().startsWith('/').default('/api/auth'),
+  /**
+   * The path **this API** serves auth on, which is what Better Auth's router
+   * matches incoming requests against — so it must be the post-proxy path.
+   *
+   * The browser calls `/api/auth/*` on the web origin; the Next.js proxy strips
+   * `/api` and forwards `/auth/*` here. Setting this to `/api/auth` makes every
+   * auth route 404, because nothing ever arrives at that path.
+   */
+  BETTER_AUTH_BASE_PATH: z.string().startsWith('/').default('/auth'),
 
-  GOOGLE_CLIENT_ID: z.string().min(1).optional(),
-  GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
-  // GitHub is a second-provider nicety; Google alone is a complete sign-in path.
-  GITHUB_CLIENT_ID: z.string().min(1).optional(),
-  GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  // No OAuth client credentials: sign-in is email + password only (§7.2).
 
   // ── Same-origin proxy (§2.4.4) ───────────────────────────────────────────
   // Shared with the web app; the ProxyGuard rejects requests without it.
@@ -87,8 +92,6 @@ export type Env = z.infer<typeof envSchema>;
  * `.env`, mandatory in production because each one is a security control.
  */
 const prodRequired = [
-  'GOOGLE_CLIENT_ID',
-  'GOOGLE_CLIENT_SECRET',
   'PROXY_SHARED_SECRET',
   'CRON_SECRET',
   'IP_HASH_SALT',
@@ -117,10 +120,8 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     );
   }
 
-  // A partially-configured provider fails at the first OAuth redirect, which is
-  // a confusing place to discover a typo. Fail at boot instead.
-  assertPair(env, 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET');
-  assertPair(env, 'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET');
+  // Half a Redis config fails at the first rate-limited request, which is a
+  // confusing place to discover a typo. Fail at boot instead.
   assertPair(env, 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN');
 
   return env;

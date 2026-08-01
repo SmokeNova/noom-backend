@@ -39,6 +39,10 @@ export default tseslint.config(
    * IMPLEMENTATION_PLAN §2.7 speaks S3, so keeping that import in one module is
    * what makes switching provider a new adapter plus an env change instead of a
    * refactor (§18).
+   *
+   * `scripts/` is outside this boundary on purpose: those are administrative
+   * one-offs run by a human against a bucket, not application code paths, and
+   * routing bucket configuration through a runtime port would be a fiction.
    */
   {
     files: ['src/**/*.ts', 'api/**/*.ts'],

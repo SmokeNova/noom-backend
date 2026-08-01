@@ -26,6 +26,18 @@ export interface BucketUsage {
 export interface StorageProvider {
   readonly name: string;
 
+  /**
+   * Liveness probe for `/health`. Resolves when the bucket is reachable and the
+   * credentials are authorised for it; rejects otherwise.
+   *
+   * This is deliberately *not* a `head()` on some key. `head()` maps every 404
+   * to `null`, and a missing bucket answers 404 too — so probing with it
+   * reports a perfectly healthy storage layer when the bucket name is wrong,
+   * the key is unauthorised, or nothing has been provisioned at all. A health
+   * check that cannot fail is worse than no health check.
+   */
+  ping(): Promise<void>;
+
   createMultipart(key: string, contentType: string): Promise<{ uploadId: string }>;
 
   /**

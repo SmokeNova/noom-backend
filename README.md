@@ -16,19 +16,19 @@ upload, sharing, comments, views, transcripts, folders) are not built yet — se
 
 ## Stack
 
-| Concern        | Choice                                                           |
-| -------------- | ---------------------------------------------------------------- |
-| Framework      | NestJS 11, Express adapter                                       |
-| Language       | TypeScript 5.9, strict-ish (`strictNullChecks`, `noImplicitAny`) |
-| Database       | Neon serverless Postgres                                         |
-| ORM            | Drizzle ORM + drizzle-kit migrations                             |
-| Auth           | Better Auth 1.6, Google OAuth, tables in our own Postgres        |
-| Object storage | **Backblaze B2** via its S3-compatible API                       |
-| Validation     | Zod 4 + `nestjs-zod` (global `ZodValidationPipe`)                |
-| Rate limiting  | Upstash Redis (`@upstash/ratelimit`) sliding window              |
-| Errors         | Sentry                                                           |
-| Tests          | Vitest + Supertest                                               |
-| Hosting        | Vercel serverless function                                       |
+| Concern        | Choice                                                                   |
+| -------------- | ------------------------------------------------------------------------ |
+| Framework      | NestJS 11, Express adapter                                               |
+| Language       | TypeScript 5.9, strict-ish (`strictNullChecks`, `noImplicitAny`)         |
+| Database       | Neon serverless Postgres                                                 |
+| ORM            | Drizzle ORM + drizzle-kit migrations                                     |
+| Auth           | Better Auth 1.6, email + password (Argon2id), tables in our own Postgres |
+| Object storage | **Backblaze B2** via its S3-compatible API                               |
+| Validation     | Zod 4 + `nestjs-zod` (global `ZodValidationPipe`)                        |
+| Rate limiting  | Upstash Redis (`@upstash/ratelimit`) sliding window                      |
+| Errors         | Sentry                                                                   |
+| Tests          | Vitest + Supertest                                                       |
+| Hosting        | Vercel serverless function                                               |
 
 Everything runs on free tiers, with no purchased domain.
 
@@ -63,6 +63,37 @@ Cloudinary speaks S3, so switching is a new adapter plus an env change.
 missing or malformed variable crashes the process with a readable message rather than surfacing
 later as a 500, and an ESLint rule keeps `process.env` out of the rest of `src/`.
 
+### Authentication
+
+Sign-in is **email + password only**. No Google, no GitHub, no OAuth of any kind.
+
+Passwords are **hashed, never encrypted** — the distinction is the whole point. Encryption is
+reversible, so holding the key means holding every password; hashing is one-way, and verifying a
+login means hashing the attempt and comparing digests. Nothing in this codebase can recover a
+password from the database.
+
+The algorithm is **Argon2id** (`src/auth/password.ts`), the OWASP Password Storage Cheat Sheet's
+first choice, at its recommended baseline of 19 MiB memory / 2 iterations / 1 lane. Two properties
+matter and both come from the library:
+
+- a fresh random **salt** per hash, so two users with the same password get different digests and
+  precomputed rainbow tables are useless;
+- a self-describing **PHC string** — `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<digest>` — so the
+  parameters travel with the hash. Raising the cost later stays backwards compatible, because
+  verification reads the parameters out of the stored value rather than assuming today's.
+
+Better Auth stays despite OAuth going away. Dropping social sign-in removes the OAuth dance, not
+the hard part: session tokens, `HttpOnly`/`SameSite`/`Secure` cookies, sliding expiry, CSRF origin
+checks and the DB adapter all remain, and each is a place to introduce a vulnerability quietly.
+`emailAndPassword.password` lets us supply the Argon2id hasher, so we keep the risky machinery and
+still own the part we care about.
+
+**Not enabled, because there is no way to send email:** address verification and password reset.
+Without a domain there is no transactional mail provider, so a verification link would never
+arrive and "forgot password" would dead-end. Adding a provider (Resend, Postmark, SES) is the
+single change that turns both on. Until then the web app should not show a "forgot password?"
+link.
+
 ### Deliberate deviations from the plan
 
 | Plan says                                            | We do                                                     | Why                                                                                                                                                                                                                                                                                                        |
@@ -72,6 +103,7 @@ later as a 500, and an ESLint rule keeps `process.env` out of the rest of `src/`
 | Nightly reconcile via Cloudflare GraphQL Analytics   | **`ListObjectsV2` sum** (`StorageProvider.bucketUsage()`) | B2 has no equivalent analytics API. Summing object sizes is provider-agnostic, needs no extra credential, and costs one Class C transaction per 1000 objects.                                                                                                                                              |
 | pnpm monorepo with `packages/db` + `packages/shared` | **Two standalone repos**                                  | Frontend and backend are separate repositories here. Shared constants (`QUOTAS`, `RECORDING`) live in `src/common/constants/` and are mirrored on the frontend; that duplication is the price of the split, and `quotas.spec.ts` asserts the arithmetic so a drift shows up as a failing test.             |
 | `@better-auth/cli generate` for the auth tables      | **A parity test** (`src/db/schema/auth.spec.ts`)          | The CLI loads a module-level `auth` export; ours is a `createAuth(db, env)` factory. The test compares our Drizzle tables against Better Auth's own `getAuthTables()` on every CI run, which beats remembering to re-run a generator after an upgrade.                                                     |
+| Google OAuth sign-in                                 | **Email + password only**                                 | Requirements changed. Removes the Google Cloud project, the consent screen, the redirect-URI registration and the account-linking attack surface entirely; adds the obligation to store passwords correctly, which `src/auth/password.ts` discharges with Argon2id.                                        |
 | Class-validator `ValidationPipe` alongside Zod       | **Zod only**                                              | Running both breaks `createZodDto` classes — `ValidationPipe` sees no decorator metadata and, with `whitelist: true`, strips every property. Use `.strict()` on request schemas for the same effect.                                                                                                       |
 
 ---
@@ -81,6 +113,7 @@ later as a 500, and an ESLint rule keeps `process.env` out of the rest of `src/`
 ```
 api/index.ts               Vercel entrypoint — caches the app across warm invocations
 drizzle/                   Generated SQL migrations + one hand-written migration
+scripts/setup-bucket.ts    Applies bucket CORS + lifecycle rules (npm run storage:setup)
 src/
 ├─ main.ts                 Local dev server
 ├─ bootstrap.ts            Shared app factory (helmet, CORS, body parsers, middleware)
@@ -89,7 +122,7 @@ src/
 ├─ db/
 │  ├─ schema/              Drizzle tables, one file per domain
 │  └─ database.module.ts   Pool + Drizzle client providers
-├─ auth/                   Better Auth instance, catch-all controller, guards, decorators
+├─ auth/                   Better Auth instance, Argon2id hasher, controller, guards
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
 ├─ ratelimit/              Upstash service, @RateLimit decorator, guard
 ├─ common/                 Exception filter, logging interceptor, ProxyGuard, ids, QUOTAS
@@ -110,13 +143,18 @@ on Node's `require(esm)` support. Vercel's Node 22 runtime satisfies this.
 npm install
 cp .env.example .env      # then fill it in — see below
 npm run db:migrate        # apply migrations to your Neon database
-npm run start:dev         # http://localhost:3001
+npm run storage:setup     # apply bucket CORS + lifecycle rules
+npm run start:dev         # http://localhost:4000
 ```
+
+This API listens on **4000**, leaving **3000** to the Next.js web app. `PUBLIC_ORIGIN` stays
+`http://localhost:3000` — it is the origin the _browser_ uses, and the browser never calls :4000
+directly.
 
 Verify:
 
 ```bash
-curl http://localhost:3001/health
+curl http://localhost:4000/health
 ```
 
 `/health` returns **200** when Postgres and object storage both answer and **503** when either
@@ -124,23 +162,25 @@ does not — with the body naming which probe failed, either way.
 
 ### Scripts
 
-| Command               | Does                                               |
-| --------------------- | -------------------------------------------------- |
-| `npm run start:dev`   | Watch-mode dev server                              |
-| `npm run build`       | Compile to `dist/`                                 |
-| `npm run typecheck`   | `tsc --noEmit`                                     |
-| `npm run lint`        | ESLint with `--fix`                                |
-| `npm test`            | Full Vitest suite — no network, no database needed |
-| `npm run test:cov`    | Coverage report                                    |
-| `npm run db:generate` | Generate a migration from schema changes           |
-| `npm run db:migrate`  | Apply pending migrations                           |
-| `npm run db:studio`   | Drizzle Studio                                     |
+| Command                 | Does                                               |
+| ----------------------- | -------------------------------------------------- |
+| `npm run start:dev`     | Watch-mode dev server                              |
+| `npm run build`         | Compile to `dist/`                                 |
+| `npm run typecheck`     | `tsc --noEmit`                                     |
+| `npm run lint`          | ESLint with `--fix`                                |
+| `npm test`              | Full Vitest suite — no network, no database needed |
+| `npm run test:cov`      | Coverage report                                    |
+| `npm run db:generate`   | Generate a migration from schema changes           |
+| `npm run db:migrate`    | Apply pending migrations                           |
+| `npm run db:studio`     | Drizzle Studio                                     |
+| `npm run storage:setup` | Apply bucket CORS + lifecycle rules                |
 
 ---
 
 ## What you need to provision
 
-Five accounts. Only the first two are required to boot; the rest can wait.
+Four accounts. Only the first two are required to boot; the rest can wait. There is **no Google
+Cloud project to create** — that requirement disappeared with OAuth.
 
 ### 1. Neon — Postgres (required)
 
@@ -164,45 +204,36 @@ Five accounts. Only the first two are required to boot; the rest can wait.
 5. **Caps & Alerts → set every daily cap to its minimum.** This is the reason B2 was chosen over
    R2: past the cap B2 returns `403 cap_exceeded` and refuses the operation, so the account cannot
    generate a bill. Do not skip this step.
-6. Set the bucket's **CORS rules** to allow `PUT`/`GET`/`HEAD` from your web origins and — this is
-   the one people miss — **expose the `ETag` header**, or the browser hides it and completing a
-   multipart upload fails:
+6. Fill in `S3_*` in `.env`, then run:
 
-   ```json
-   [
-     {
-       "corsRuleName": "noomWebUpload",
-       "allowedOrigins": ["http://localhost:3000", "https://<your-web-app>.vercel.app"],
-       "allowedOperations": ["s3_put", "s3_get", "s3_head"],
-       "allowedHeaders": ["content-type", "content-length"],
-       "exposeHeaders": ["etag"],
-       "maxAgeSeconds": 3600
-     }
-   ]
+   ```bash
+   npm run storage:setup -- https://<your-web-app>.vercel.app
    ```
 
-7. Add a **lifecycle rule aborting incomplete multipart uploads after 1 day.** Abandoned parts
-   occupy billed storage until aborted, so this bounds the governed budget (§8.2).
+   That applies both bucket-level settings for you (see below). Re-running is safe — it replaces
+   the configuration rather than appending to it.
 
-### 3. Google Cloud — OAuth (required for sign-in)
+#### What `storage:setup` configures, and why both parts matter
 
-1. [Google Cloud Console](https://console.cloud.google.com) → new project.
-2. **APIs & Services → OAuth consent screen.** External, add your own email as a test user.
-3. **Credentials → Create credentials → OAuth client ID → Web application.**
-4. **Authorised redirect URI** — this is the step to get right. It points at the **web app's**
-   origin, not this API's, because the browser only ever sees the web origin:
+**CORS rules.** The browser uploads video parts _directly_ to B2 — that is what keeps a 150 MB
+upload away from a 10-second serverless function. A cross-origin `PUT` is blocked unless the
+bucket allows it. The rule permits `GET`/`PUT`/`HEAD` from your web origins and, critically,
+**exposes the `ETag` header**. This is the step everyone misses: `CompleteMultipartUpload` must
+send back the ETag of every part, the browser receives those on the `PUT` responses, but
+cross-origin JavaScript cannot _read_ a response header unless it is explicitly exposed. Without
+it `getResponseHeader('ETag')` returns null and every multipart upload fails at the final step,
+with an error that points nowhere near CORS.
 
-   ```
-   http://localhost:3000/api/auth/callback/google          (local)
-   https://<your-web-app>.vercel.app/api/auth/callback/google   (production)
-   ```
+**A lifecycle rule aborting incomplete multipart uploads after 1 day.** When someone closes the
+tab mid-upload, the parts already sent stay in the bucket — invisible to `ListObjects`, fully
+billed. B2 does **not** clean these up on its own. Without the rule they accumulate forever and
+quietly eat the free tier the storage governor exists to protect (§8.2).
 
-5. → `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+> B2 only accepts S3 lifecycle configuration on versioning-enabled buckets. If that call fails the
+> script says so and continues; set the rule by hand under **Bucket Settings → Lifecycle
+> Settings**. The CORS half will already have been applied.
 
-GitHub OAuth is supported as an optional second provider (`GITHUB_CLIENT_ID` /
-`GITHUB_CLIENT_SECRET`); leave both blank to ship Google-only.
-
-### 4. Upstash — Redis (optional locally, required in production)
+### 3. Upstash — Redis (optional locally, required in production)
 
 1. Create a Redis database at [upstash.com](https://upstash.com) (free: 500k commands/month).
 2. Copy the **REST** URL and token → `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`.
@@ -211,7 +242,7 @@ Left unset, rate limiting logs a warning at boot and allows everything. `NODE_EN
 still boots without it, but do set it — serverless invocations share no memory, so Redis is the
 only place a cross-instance counter can live.
 
-### 5. Sentry (optional)
+### 4. Sentry (optional)
 
 Create a Node project → copy the DSN → `SENTRY_DSN`. Unset means the SDK no-ops.
 
@@ -227,6 +258,9 @@ openssl rand -hex 24      # IP_HASH_SALT
 `PROXY_SHARED_SECRET`, `CRON_SECRET` and `IP_HASH_SALT` are optional in development and
 **required** when `NODE_ENV=production` — `validateEnv` refuses to boot without them.
 
+Rotating `BETTER_AUTH_SECRET` signs everyone out. It does **not** invalidate stored passwords —
+those are salted Argon2id hashes and carry no dependency on it.
+
 ---
 
 ## Testing
@@ -240,6 +274,13 @@ npm run test:cov      # with coverage
 The whole suite runs offline. The e2e spec boots the real `AppModule` — app-wide guard, pipe,
 interceptor and filter included — and overrides only Postgres, object storage and the auth
 instance, so composition mistakes surface without a network.
+
+The auth path was additionally verified by hand against real Neon and a running server: sign-up,
+sign-in, session resolution from the cookie, wrong password (401), password under the minimum
+(400), duplicate email (422), and a request bypassing the proxy (403). The row written to
+`account.password` was inspected directly and is an Argon2id PHC string with the configured
+parameters — no plaintext. An unknown email returns exactly the same 401 body as a wrong password,
+so sign-in does not leak which addresses are registered.
 
 Not yet present, and deliberately so: Testcontainers integration tests. They arrive with the
 storage governor in Phase 2, where the thing worth testing (N concurrent `upload/init` calls
@@ -286,10 +327,16 @@ jobs run as Vercel Cron hitting `CRON_SECRET`-guarded routes (§15.3).
 - **Better Auth advisories.** `npm audit` flags several against `better-auth <= 1.7.0-rc.1` with
   no fix available, because 1.6.25 is the newest stable release. Most concern plugins we do not
   enable (`oidcProvider`, `mcp`, `magic-link`, `email-OTP`, `organization`, SCIM, admin,
-  anonymous). The one that touches our configuration is the OAuth auto-link advisory
-  (`GHSA-g38m-r43w-p2q7`), mitigated in `auth.config.ts` by requiring a provider-verified email
-  before linking (`trustedProviders: []`, `allowDifferentEmails: false`). Re-check when 1.7.0
-  ships.
+  anonymous). The OAuth auto-link advisory (`GHSA-g38m-r43w-p2q7`) no longer applies at all now
+  that no social provider is configured — there is nothing to link. Re-check when 1.7.0 ships.
+- **No email verification and no password reset.** Both are switched off because there is no
+  domain and so no way to deliver a message. An address is therefore not proven to belong to
+  whoever typed it, and a forgotten password cannot be recovered. Nothing emails other people or
+  treats `user.email` as an identity claim, so the blast radius is a junk account — but adding a
+  transactional email provider is what closes this properly.
+- **Online password guessing.** `/auth/sign-in/email` is a guessing target in a way an OAuth
+  redirect never was. Better Auth's per-instance limiter is a backstop only; serverless
+  invocations share no memory, so configure Upstash before this is public.
 - **No edge caching.** Playback streams from origin on every view. Edge caching needs a custom
   domain, which the zero-cost constraint rules out. One-line fix if a domain ever appears.
 - **B2 egress is finite** (3× stored bytes/month, ~24 GB at an 8 GiB budget ≈ 250 plays of a 95 MB
@@ -307,8 +354,8 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
 
 - [x] **Phase 0 — Foundation.** Nest skeleton, `/health`, Drizzle schema + first migration, auth
       wired, storage port, rate limiting, config validation, security middleware.
-- [ ] **Phase 1 — Auth.** `user_profile` creation hook, `GET /me`, protected routes, session
-      surviving a hard refresh in Safari.
+- [ ] **Phase 1 — Auth.** Sign-up / sign-in screens, `user_profile` creation hook, `GET /me`,
+      protected routes, session surviving a hard refresh in Safari.
 - [ ] **Phase 2 — Record & upload.** Multipart upload, per-user quotas, and the storage governor
       built in from the first upload, not retrofitted.
 - [ ] **Phase 3 — Playback.** Presigned GETs, seeking correct in Chrome/Firefox/Safari.

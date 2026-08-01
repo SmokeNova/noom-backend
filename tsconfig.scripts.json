@@ -1,0 +1,11 @@
+{
+  // ts-node runs these directly, so they need plain CommonJS rather than the
+  // `nodenext` the Nest build uses. Keeping it separate means `npm run
+  // storage:setup` cannot perturb how `src/` is compiled.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node"
+  },
+  "include": ["scripts/**/*.ts"]
+}

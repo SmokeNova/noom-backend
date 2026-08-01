@@ -15,8 +15,8 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
-    "lint": "eslint \"{src,test,api}/**/*.ts\" --fix",
-    "lint:check": "eslint \"{src,test,api}/**/*.ts\"",
+    "lint": "eslint \"{src,test,api,scripts}/**/*.ts\" --fix",
+    "lint:check": "eslint \"{src,test,api,scripts}/**/*.ts\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -26,6 +26,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
+    "storage:setup": "ts-node --project tsconfig.scripts.json scripts/setup-bucket.ts",
     "prepare": "husky"
   },
   "dependencies": {

@@ -11,7 +11,8 @@ import { createExpressApp } from './bootstrap';
  */
 async function bootstrap(): Promise<void> {
   const server = await createExpressApp();
-  const port = Number(process.env.PORT ?? 3001);
+  // 4000, not 3000 — the Next.js web app owns 3000 in local development.
+  const port = Number(process.env.PORT ?? 4000);
 
   server.listen(port, () => {
     Logger.log(`Noom API listening on http://localhost:${port}`, 'Bootstrap');

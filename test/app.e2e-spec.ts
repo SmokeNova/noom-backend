@@ -34,7 +34,10 @@ describe('Noom API (e2e)', () => {
       .overrideProvider(DRIZZLE)
       .useValue({ execute: vi.fn().mockResolvedValue([]) })
       .overrideProvider(STORAGE_PROVIDER)
-      .useValue({ head: vi.fn().mockResolvedValue(null) })
+      .useValue({
+        ping: vi.fn().mockResolvedValue(undefined),
+        head: vi.fn().mockResolvedValue(null),
+      })
       .overrideProvider(AUTH_INSTANCE)
       .useValue({ api: { getSession: vi.fn().mockResolvedValue(null) }, handler: vi.fn() })
       .compile();

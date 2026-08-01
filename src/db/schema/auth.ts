@@ -50,7 +50,11 @@ export const account = pgTable(
     accessTokenExpiresAt: timestamp('access_token_expires_at', { withTimezone: true }),
     refreshTokenExpiresAt: timestamp('refresh_token_expires_at', { withTimezone: true }),
     scope: text('scope'),
-    // Always null for us — email+password sign-in is disabled (§7.2).
+    /**
+     * The Argon2id PHC string for rows where `providerId = 'credential'`, which
+     * is every row we create — credentials are the only sign-in path (§7.2).
+     * Never a plaintext or reversibly-encrypted password; see `auth/password.ts`.
+     */
     password: text('password'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

@@ -17,8 +17,6 @@ const base = {
 const prodExtras = {
   NODE_ENV: 'production',
   PUBLIC_ORIGIN: 'https://noom-web.vercel.app',
-  GOOGLE_CLIENT_ID: 'google-id',
-  GOOGLE_CLIENT_SECRET: 'google-secret',
   PROXY_SHARED_SECRET: 'p'.repeat(16),
   CRON_SECRET: 'c'.repeat(16),
   IP_HASH_SALT: 's'.repeat(16),
@@ -29,11 +27,14 @@ describe('validateEnv', () => {
     const env = validateEnv({ ...base });
 
     expect(env.NODE_ENV).toBe('development');
-    expect(env.PORT).toBe(3001);
+    // 4000, so it never collides with the Next.js web app on 3000.
+    expect(env.PORT).toBe(4000);
     expect(env.STORAGE_PROVIDER).toBe('b2');
     expect(env.S3_BUCKET).toBe('noom-media');
     expect(env.S3_FORCE_PATH_STYLE).toBe(false);
-    expect(env.BETTER_AUTH_BASE_PATH).toBe('/api/auth');
+    // The POST-proxy path this API serves, not the `/api/auth` the browser
+    // calls — Better Auth routes on it, so `/api/auth` here 404s everything.
+    expect(env.BETTER_AUTH_BASE_PATH).toBe('/auth');
     expect(env.RETENTION_DAYS).toBe(30);
   });
 
@@ -46,13 +47,13 @@ describe('validateEnv', () => {
   it('coerces numeric and boolean strings from the environment', () => {
     const env = validateEnv({
       ...base,
-      PORT: '4000',
+      PORT: '5123',
       RETENTION_DAYS: '7',
       STORAGE_WARN_RATIO: '0.5',
       S3_FORCE_PATH_STYLE: 'true',
     });
 
-    expect(env.PORT).toBe(4000);
+    expect(env.PORT).toBe(5123);
     expect(env.RETENTION_DAYS).toBe(7);
     expect(env.STORAGE_WARN_RATIO).toBe(0.5);
     expect(env.S3_FORCE_PATH_STYLE).toBe(true);
@@ -86,12 +87,11 @@ describe('validateEnv', () => {
       expect(env.PROXY_SHARED_SECRET).toBe('p'.repeat(16));
     });
 
-    it.each(['GOOGLE_CLIENT_ID', 'PROXY_SHARED_SECRET', 'CRON_SECRET', 'IP_HASH_SALT'])(
+    it.each(['PROXY_SHARED_SECRET', 'CRON_SECRET', 'IP_HASH_SALT'])(
       'requires %s in production',
       (key) => {
         const partial = { ...base, ...prodExtras } as Record<string, unknown>;
         delete partial[key];
-        // GOOGLE_CLIENT_ID also trips the pair check; either message is a pass.
         expect(() => validateEnv(partial)).toThrow(new RegExp(key));
       },
     );
@@ -114,21 +114,40 @@ describe('validateEnv', () => {
       ).not.toThrow();
     });
 
-    it.each([
-      ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
-      ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET'],
-      ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN'],
-    ])('rejects %s without %s', (id, secret) => {
-      const value = id.endsWith('URL') ? 'https://example.upstash.io' : 'value';
-      expect(() => validateEnv({ ...base, [id]: value })).toThrow(
-        new RegExp(`${id} and ${secret} must be set together`),
-      );
+    it('rejects an Upstash URL without its token', () => {
+      expect(() =>
+        validateEnv({ ...base, UPSTASH_REDIS_REST_URL: 'https://example.upstash.io' }),
+      ).toThrow(/UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN must be set together/);
     });
 
-    it('accepts a complete provider pair', () => {
+    it('accepts a complete Upstash pair', () => {
       expect(() =>
-        validateEnv({ ...base, GITHUB_CLIENT_ID: 'id', GITHUB_CLIENT_SECRET: 'secret' }),
+        validateEnv({
+          ...base,
+          UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+          UPSTASH_REDIS_REST_TOKEN: 'token',
+        }),
       ).not.toThrow();
+    });
+  });
+
+  /**
+   * The OAuth pivot: these used to be required in production. Leaving them in
+   * a deployment's env should now be inert, not a boot failure.
+   */
+  describe('after the move to email + password', () => {
+    it('no longer requires OAuth client credentials in production', () => {
+      expect(() => validateEnv({ ...base, ...prodExtras })).not.toThrow();
+    });
+
+    it('ignores leftover OAuth variables instead of rejecting them', () => {
+      const env = validateEnv({
+        ...base,
+        GOOGLE_CLIENT_ID: 'stale-id',
+        GOOGLE_CLIENT_SECRET: 'stale-secret',
+      }) as Record<string, unknown>;
+
+      expect(env.GOOGLE_CLIENT_ID).toBeUndefined();
     });
   });
 });

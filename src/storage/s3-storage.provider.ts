@@ -5,6 +5,7 @@ import {
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadBucketCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -146,6 +147,15 @@ export class S3StorageProvider implements StorageProvider {
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
       expiresIn: ttlSec,
     });
+  }
+
+  /**
+   * `HeadBucket`, not `HeadObject` — it is the one call that fails loudly when
+   * the bucket is missing or the key is not authorised for it. Costs nothing
+   * and transfers nothing.
+   */
+  async ping(): Promise<void> {
+    await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
   }
 
   async head(key: string): Promise<ObjectHead | null> {

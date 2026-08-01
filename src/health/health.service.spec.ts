@@ -12,11 +12,14 @@ function build(dbFails = false, storageFails = false) {
   } as unknown as Database;
 
   const storage = {
-    head: vi.fn(
+    ping: vi.fn(
       storageFails
         ? () => Promise.reject(new Error('403 cap_exceeded'))
-        : () => Promise.resolve(null),
+        : () => Promise.resolve(undefined),
     ),
+    // Present so a probe that reverts to `head()` fails this suite rather than
+    // silently passing on a stub that resolves null for everything.
+    head: vi.fn(() => Promise.resolve(null)),
   } as unknown as StorageProvider;
 
   return { service: new HealthService(db, storage), db, storage };
@@ -80,9 +83,16 @@ describe('HealthService', () => {
     expect(report.checks.storage.status).toBe('error');
   });
 
-  it('probes storage with a head, transferring no bytes', async () => {
+  /**
+   * Regression guard. Probing with `head()` reported `storage: ok` against a
+   * bucket that did not exist, because `head()` maps 404 to `null` and a
+   * missing bucket 404s exactly like a missing key.
+   */
+  it('probes storage at the bucket level, not with a key head', async () => {
     const { service, storage } = build();
     await service.check();
-    expect(storage.head).toHaveBeenCalledWith('healthcheck/.keep');
+
+    expect(storage.ping).toHaveBeenCalledTimes(1);
+    expect(storage.head).not.toHaveBeenCalled();
   });
 });

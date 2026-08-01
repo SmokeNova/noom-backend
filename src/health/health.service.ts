@@ -21,9 +21,11 @@ export interface HealthReport {
  * the failure this needs to catch is "the process is up but Neon is unreachable"
  * (§15.2).
  *
- * The storage probe is a `head()` on a key that is not expected to exist: a
- * `null` result proves credentials, endpoint and bucket are all correct while
- * costing one Class B transaction and transferring nothing.
+ * The storage probe is `ping()` — a `HeadBucket` — because it has to be able to
+ * fail. An earlier version headed a key that was not expected to exist and
+ * treated `null` as healthy, which meant a missing or misnamed bucket reported
+ * `storage: ok`: the 404 for "no such bucket" is indistinguishable from the 404
+ * for "no such key" once it has been mapped to `null`.
  */
 @Injectable()
 export class HealthService {
@@ -37,7 +39,7 @@ export class HealthService {
   async check(): Promise<HealthReport> {
     const [database, storage] = await Promise.all([
       this.timed('database', () => this.db.execute(sql`select 1`)),
-      this.timed('storage', () => this.storage.head('healthcheck/.keep')),
+      this.timed('storage', () => this.storage.ping()),
     ]);
 
     const status =

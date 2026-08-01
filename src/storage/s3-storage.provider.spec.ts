@@ -3,6 +3,7 @@ import {
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
+  HeadBucketCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
@@ -52,6 +53,39 @@ describe('S3StorageProvider', () => {
 
   it('reports the configured provider name', () => {
     expect(new S3StorageProvider(OPTIONS).name).toBe('b2');
+  });
+
+  describe('ping', () => {
+    it('heads the bucket rather than an object', async () => {
+      const { provider, send } = build(() => Promise.resolve({}));
+
+      await expect(provider.ping()).resolves.toBeUndefined();
+
+      const command = send.mock.calls[0][0];
+      expect(command).toBeInstanceOf(HeadBucketCommand);
+      expect((command as HeadBucketCommand).input).toEqual({ Bucket: 'noom-media' });
+    });
+
+    /**
+     * The bug this method exists to fix: `head()` swallows 404 into `null`, so
+     * a health probe built on it called a nonexistent bucket healthy. `ping`
+     * must let the failure through.
+     */
+    it('rejects when the bucket is missing instead of resolving null', async () => {
+      const { provider } = build(notFound);
+
+      await expect(provider.ping()).rejects.toThrow(/Not Found/);
+    });
+
+    it('rejects when the key is not authorised for the bucket', async () => {
+      const { provider } = build(() => {
+        const error = new Error('Forbidden');
+        error.name = 'AccessDenied';
+        return Promise.reject(error);
+      });
+
+      await expect(provider.ping()).rejects.toThrow(/Forbidden/);
+    });
   });
 
   it('sets checksums to WHEN_REQUIRED, which Backblaze B2 needs', async () => {
