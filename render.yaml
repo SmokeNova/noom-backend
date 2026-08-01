@@ -70,9 +70,7 @@ services:
         sync: false
 
       # ── Optional ─────────────────────────────────────────────────────────
-      - key: UPSTASH_REDIS_REST_URL
-        sync: false
-      - key: UPSTASH_REDIS_REST_TOKEN
-        sync: false
+      # Nothing for rate limiting: it runs in this process (§14.2), which is
+      # correct precisely because `plan: free` cannot scale past one instance.
       - key: SENTRY_DSN
         sync: false

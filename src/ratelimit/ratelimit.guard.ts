@@ -19,6 +19,9 @@ import { RateLimitService } from './ratelimit.service';
  * Ordering matters: put this **after** an auth guard in `@UseGuards(...)` if the
  * scope is `'user'`, otherwise `req.user` is not populated yet and every
  * signed-in caller silently gets limited by IP instead.
+ *
+ * Synchronous, because the limiter is in-process now (§14.2). Nothing here can
+ * block on the network.
  */
 @Injectable()
 export class RateLimitGuard implements CanActivate {
@@ -27,7 +30,7 @@ export class RateLimitGuard implements CanActivate {
     private readonly rateLimit: RateLimitService,
   ) {}
 
-  async canActivate(context: ExecutionContext): Promise<boolean> {
+  canActivate(context: ExecutionContext): boolean {
     const options = this.reflector.getAllAndOverride<RateLimitOptions | undefined>(RATE_LIMIT_KEY, [
       context.getHandler(),
       context.getClass(),
@@ -39,7 +42,7 @@ export class RateLimitGuard implements CanActivate {
     const req = http.getRequest<Request>();
     const identifier = this.identifierFor(req, options, context);
 
-    const result = await this.rateLimit.limit(identifier, options.limit, options.windowSec);
+    const result = this.rateLimit.limit(identifier, options.limit, options.windowSec);
 
     const res = http.getResponse<Response>();
     res.setHeader('X-RateLimit-Limit', result.limit);

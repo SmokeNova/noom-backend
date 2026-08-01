@@ -77,9 +77,8 @@ export const envSchema = z.object({
   STORAGE_WARN_RATIO: z.coerce.number().gt(0).lte(1).default(0.8),
   STORAGE_TRIP_RATIO: z.coerce.number().gt(0).lte(1).default(1.0),
 
-  // ── Rate limiting (Upstash Redis) ────────────────────────────────────────
-  UPSTASH_REDIS_REST_URL: z.string().url().optional(),
-  UPSTASH_REDIS_REST_TOKEN: z.string().min(1).optional(),
+  // Rate limiting needs no configuration: it is in-process now (§14.2), which
+  // a single-instance deployment makes correct. No Redis, no credentials.
 
   // ── Scheduled jobs + misc ────────────────────────────────────────────────
   /**
@@ -136,21 +135,7 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     );
   }
 
-  // Half a Redis config fails at the first rate-limited request, which is a
-  // confusing place to discover a typo. Fail at boot instead.
-  assertPair(env, 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN');
-
   return env;
-}
-
-function assertPair(env: Env, a: keyof Env, b: keyof Env): void {
-  const hasA = env[a] !== undefined;
-  const hasB = env[b] !== undefined;
-  if (hasA !== hasB) {
-    throw new Error(
-      `Invalid environment:\n  - ${a} and ${b} must be set together (got only ${hasA ? a : b})`,
-    );
-  }
 }
 
 function formatIssues(error: z.ZodError): string {

@@ -131,8 +131,9 @@ export function createAuth(db: Database, env: AuthEnv) {
     },
 
     /**
-     * A per-instance backstop only — serverless invocations share no memory, so
-     * the real limits are the Upstash-backed ones in `RateLimitGuard` (§14.2).
+     * A coarse backstop across every auth route; the per-route budgets in
+     * `RateLimitGuard` are the real control (§14.2). Both live in this process
+     * now, so this is defence in depth rather than a fallback.
      * This matters more than it did under OAuth: `/auth/sign-in/email` is an
      * online password-guessing target in a way an OAuth redirect never was.
      */

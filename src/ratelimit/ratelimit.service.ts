@@ -1,8 +1,4 @@
-import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { Ratelimit } from '@upstash/ratelimit';
-import { Redis } from '@upstash/redis';
-import type { Env } from '../config/env.schema';
+import { Injectable, type OnModuleDestroy } from '@nestjs/common';
 
 export interface RateLimitResult {
   success: boolean;
@@ -12,75 +8,136 @@ export interface RateLimitResult {
   reset: number;
 }
 
+interface Window {
+  /** Unix ms of each counted request, oldest first. */
+  hits: number[];
+  /** Unix ms after which this entry is dead weight the sweeper may drop. */
+  expiresAt: number;
+}
+
+/** Dead entries are cleared on a timer as well as on access, so an idle key
+ *  that is never touched again still gets collected. */
+const SWEEP_INTERVAL_MS = 60_000;
+
 /**
- * Sliding-window limiting backed by Upstash Redis.
+ * Hard ceiling on tracked identifiers, because the instance has 512 MB.
  *
- * Redis rather than `@nestjs/throttler` because serverless invocations share no
- * memory — an in-process counter resets on every cold start, which makes it a
- * backstop at best (§14.2).
+ * IP-scoped keys are attacker-controlled: anything behind a pool of source
+ * addresses can mint a new key per request. At ~100 bytes an entry this cap
+ * costs a couple of MB, and hitting it evicts rather than crashes.
+ */
+const MAX_TRACKED_KEYS = 20_000;
+
+/**
+ * Sliding-window rate limiting, in process memory.
  *
- * When Upstash is not configured the service **allows everything** and says so
- * once at boot. That is deliberate: locally you want the API to work without a
- * Redis account, and `validateEnv` already makes the credentials mandatory in
- * production, so this can never silently fail open where it matters.
+ * ── Why this is not Redis anymore (§14.2) ───────────────────────────────────
+ *
+ * It used to be Upstash, and for a serverless deployment it had to be:
+ * invocations share no memory, so an in-process counter reset on every cold
+ * start and was a backstop at best. On Render the API is a single long-lived
+ * process — the same assumption `@nestjs/schedule` already relies on for the
+ * jobs in §15.3 — so a `Map` in this process *is* the global view. The network
+ * hop was buying consistency that a one-instance deployment already has.
+ *
+ * Removing it drops an account, two env vars, two dependencies, and an HTTP
+ * round trip from the front of every rate-limited request — which on the free
+ * plan meant sign-in paid a call to Upstash before it did any work.
+ *
+ * **This is correct only while the service runs as one instance.** Render's free
+ * plan cannot scale past one, so the constraint is enforced by the platform
+ * rather than by discipline. Scaling out re-splits the counters and this has to
+ * go back to a shared store — see the same warning on the scheduler.
+ *
+ * ── What it costs ───────────────────────────────────────────────────────────
+ *
+ * Counters reset when the process does: every deploy, and whenever Render moves
+ * the instance. That is a real weakening and worth naming precisely — it grants
+ * an attacker a fresh budget at moments they cannot choose or predict, which is
+ * not a bypass. Brute force is defeated by the limit holding over the hours an
+ * attack takes, not by it surviving a deploy.
+ *
+ * Persisting the counters in Postgres would fix that and cost far more than it
+ * is worth: every limited request would wake Neon, and §3.2's compute budget is
+ * the tightest constraint in the project.
  */
 @Injectable()
-export class RateLimitService implements OnModuleInit {
-  private readonly logger = new Logger(RateLimitService.name);
-  private readonly redis: Redis | null;
-  private readonly limiters = new Map<string, Ratelimit>();
+export class RateLimitService implements OnModuleDestroy {
+  private readonly windows = new Map<string, Window>();
+  private readonly sweeper: NodeJS.Timeout;
 
-  constructor(private readonly config: ConfigService<Env, true>) {
-    const url = config.get('UPSTASH_REDIS_REST_URL', { infer: true });
-    const token = config.get('UPSTASH_REDIS_REST_TOKEN', { infer: true });
-    this.redis = url && token ? new Redis({ url, token }) : null;
+  constructor() {
+    this.sweeper = setInterval(() => {
+      this.sweep();
+    }, SWEEP_INTERVAL_MS);
+    // Must not hold the event loop open, or SIGTERM on a Render deploy would
+    // wait out the interval before the process exits.
+    this.sweeper.unref();
   }
 
-  onModuleInit(): void {
-    if (!this.redis) {
-      this.logger.warn(
-        'UPSTASH_REDIS_REST_URL is unset — rate limiting is disabled for this process',
-      );
-    }
+  onModuleDestroy(): void {
+    clearInterval(this.sweeper);
   }
 
-  get enabled(): boolean {
-    return this.redis !== null;
-  }
-
-  async limit(identifier: string, limit: number, windowSec: number): Promise<RateLimitResult> {
-    if (!this.redis) {
-      return { success: true, limit, remaining: limit, reset: Date.now() + windowSec * 1000 };
-    }
-
-    const result = await this.limiterFor(limit, windowSec).limit(identifier);
-    return {
-      success: result.success,
-      limit: result.limit,
-      remaining: result.remaining,
-      reset: result.reset,
-    };
+  /** Identifiers currently tracked — the number `MAX_TRACKED_KEYS` bounds. */
+  get size(): number {
+    return this.windows.size;
   }
 
   /**
-   * One `Ratelimit` per (limit, window) pair, cached for the lifetime of the
-   * process. Constructing them per request would be wasteful, and the prefix
-   * has to encode the window or two routes with different budgets would share
-   * a counter.
+   * Synchronous on purpose: the signature is the proof that rate limiting no
+   * longer performs I/O, and nothing on the request path can now be delayed by
+   * a rate-limit store being slow or unreachable.
    */
-  private limiterFor(limit: number, windowSec: number): Ratelimit {
-    const key = `${limit}:${windowSec}`;
-    let limiter = this.limiters.get(key);
+  limit(identifier: string, limit: number, windowSec: number): RateLimitResult {
+    const now = Date.now();
+    const windowMs = windowSec * 1000;
+    const previous = this.windows.get(identifier);
+    const hits = previous ? previous.hits.filter((at) => at > now - windowMs) : [];
 
-    if (!limiter) {
-      limiter = new Ratelimit({
-        redis: this.redis!,
-        limiter: Ratelimit.slidingWindow(limit, `${windowSec} s`),
-        prefix: `noom:rl:${key}`,
-        analytics: false,
-      });
-      this.limiters.set(key, limiter);
+    /**
+     * A rejected request is not recorded.
+     *
+     * Counting it would push the newest hit forward on every retry, so a client
+     * hammering a spent budget would extend its own lockout indefinitely and
+     * never be let back in — a self-inflicted denial of service on a caller
+     * whose only crime is an aggressive retry loop.
+     */
+    if (hits.length >= limit) {
+      this.store(identifier, hits, windowMs);
+      return { success: false, limit, remaining: 0, reset: hits[0] + windowMs };
     }
-    return limiter;
+
+    hits.push(now);
+    this.store(identifier, hits, windowMs);
+    return {
+      success: true,
+      limit,
+      remaining: limit - hits.length,
+      reset: hits[0] + windowMs,
+    };
+  }
+
+  private store(key: string, hits: number[], windowMs: number): void {
+    if (this.windows.size >= MAX_TRACKED_KEYS && !this.windows.has(key)) {
+      this.sweep();
+      if (this.windows.size >= MAX_TRACKED_KEYS) {
+        // Still full of live windows. Drop the oldest — `Map` iterates in
+        // insertion order, so the first key is the longest-tracked one.
+        for (const oldest of this.windows.keys()) {
+          this.windows.delete(oldest);
+          break;
+        }
+      }
+    }
+
+    this.windows.set(key, { hits, expiresAt: hits[hits.length - 1] + windowMs });
+  }
+
+  private sweep(): void {
+    const now = Date.now();
+    for (const [key, window] of this.windows) {
+      if (window.expiresAt <= now) this.windows.delete(key);
+    }
   }
 }

@@ -14,7 +14,7 @@
  *
  *  1. **CORS.** The browser uploads video parts *directly* to B2 — that is the
  *     entire point of presigned URLs, and it is why a 150 MB upload never
- *     touches our 10-second serverless function. A cross-origin `PUT` from the
+ *     passes through a 512 MB / 0.1 CPU instance. A cross-origin `PUT` from the
  *     web app is blocked unless the bucket says otherwise.
  *
  *  2. **A lifecycle rule to abort incomplete multipart uploads.** When someone

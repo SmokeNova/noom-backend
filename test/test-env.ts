@@ -21,10 +21,7 @@ const TEST_ENV: Record<string, string> = {
   S3_SECRET_ACCESS_KEY: 'test-key-secret',
   S3_BUCKET: 'noom-media-test',
   PROXY_SHARED_SECRET: E2E_PROXY_SECRET,
-  // Unset so RateLimitService runs in its allow-everything mode; the guard's own
-  // spec covers the enforcing path with a stubbed service.
-  UPSTASH_REDIS_REST_URL: '',
-  UPSTASH_REDIS_REST_TOKEN: '',
+  // Nothing here for rate limiting: it is in-process and unconfigured (§14.2).
 };
 
 for (const [key, value] of Object.entries(TEST_ENV)) {

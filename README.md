@@ -25,7 +25,7 @@ upload, sharing, comments, views, transcripts, folders) are not built yet — se
 | Auth           | Better Auth 1.6, email + password (Argon2id), tables in our own Postgres |
 | Object storage | **Backblaze B2** via its S3-compatible API                               |
 | Validation     | Zod 4 + `nestjs-zod` (global `ZodValidationPipe`)                        |
-| Rate limiting  | Upstash Redis (`@upstash/ratelimit`) sliding window                      |
+| Rate limiting  | In-process sliding window (no Redis — see §14.2)                         |
 | Errors         | Sentry                                                                   |
 | Tests          | Vitest + Supertest                                                       |
 | Hosting        | **Render** free web service — one long-lived Node process                |
@@ -125,7 +125,7 @@ src/
 │  └─ database.module.ts   Pool + Drizzle client providers
 ├─ auth/                   Better Auth instance, Argon2id hasher, controller, guards
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
-├─ ratelimit/              Upstash service, @RateLimit decorator, guard
+├─ ratelimit/              in-process sliding window, @RateLimit decorator, guard
 ├─ common/                 Exception filter, logging interceptor, ProxyGuard, ids, QUOTAS
 └─ health/                 GET /health (real probes) + GET /health/live (no dependencies)
 ```
@@ -190,8 +190,9 @@ CU-hour monthly allowance. See "Keeping the free instance awake" under Deploymen
 
 ## What you need to provision
 
-Five accounts. Only the first two are required to boot; the rest can wait. There is **no Google
-Cloud project to create** — that requirement disappeared with OAuth.
+Five accounts, and only the first two are needed to boot. There is **no Google Cloud project to
+create** — that went with OAuth — and **no Redis account**, which went when rate limiting moved
+into the process (§14.2).
 
 ### 1. Neon — Postgres (required)
 
@@ -204,11 +205,52 @@ Cloud project to create** — that requirement disappeared with OAuth.
 
 > The unpooled string also works but skips PgBouncer. Use the pooled one.
 
-> **The 100 CU-hour allowance is the tightest budget in this project**, tighter than Render's 750
-> instance hours. At the 0.25 CU minimum it buys ~400 hours of _awake_ compute against a 744-hour
-> month, so the database has to be allowed to sleep. Two consequences already baked into the code:
-> the keep-alive pinger hits `/health/live` and never `/health`, and the `pg` pool closes idle
-> connections after 10 s so an open socket cannot hold the compute up.
+#### How the CU-hour budget actually works
+
+**The 100 CU-hour allowance is the tightest budget in this project**, tighter than Render's 750
+instance hours — so it is worth understanding exactly what spends it.
+
+A CU-hour is `compute size × hours awake`. Not queries, not rows, not connections: **wall-clock
+time the compute is running**. The free plan's floor is 0.25 CU, so 100 CU-hours buys roughly
+**400 hours of awake compute per month** — about 13 hours a day against a 744-hour month. While
+suspended it costs nothing.
+
+The consequence that matters: **the billable unit is a 5-minute wake window, not a query.** A
+compute that wakes stays up for the 5-minute idle timeout after the last query, and that idle time
+is billed. So one lone query costs ~5 minutes ≈ 0.021 CU-hours whether it read one row or ten
+thousand. The budget is therefore about **4,800 isolated wake-ups a month, ~160 a day** — and a
+burst of fifty queries inside one 5-minute window costs exactly the same as one.
+
+That inverts the usual intuition. Query volume is nearly free; **anything that touches the database
+on a fixed short interval is what drains it**. Three consequences already baked into the code:
+
+- the keep-alive pinger hits `/health/live` and never `/health` — a 10-minute ping on a
+  dependency-aware check would hold the compute awake permanently, ~186 CU-hours a month, roughly
+  double the allowance;
+- the `pg` pool closes idle connections after 10 s, because an open socket resets the suspend timer;
+- scheduled jobs (§15.3) are floored at 6-hourly rather than hourly. Hourly would be 24 wake-ups a
+  day — ~15 CU-hours a month, 15% of the budget, spent on a job that usually finds nothing to do.
+
+Autoscaling can reach 2 CU under load on the free plan, which burns the budget up to 8× faster.
+Nothing here is heavy enough for that to be likely, but it is why the meter is worth a look rather
+than a calculation.
+
+> **Watch the actual number.** Neon's dashboard shows compute hours consumed this billing period.
+> If you are past ~50 CU-hours by mid-month, something is polling that should not be. There is one
+> known way to burn compute with no traffic at all: Neon's control plane periodically pings
+> computes to check availability, and users have
+> [reported](https://github.com/neondatabase/neon/discussions/12900) that keeping a compute from
+> ever truly reaching zero. Measure rather than assume.
+
+> **If Neon stops fitting, the exit is cheap.** Nothing in this codebase is Neon-specific — the
+> `pg` driver and a `DATABASE_URL`, no `@neondatabase/serverless`, no branching — so switching is a
+> connection-string change plus a `drizzle-kit` run. Supabase is the designated fallback: 500 MB
+> and no compute metering at all, so this failure mode does not exist there. It is a fallback
+> rather than the default because it trades a budget you can exhaust for a project that **pauses
+> after 7 days with no queries and needs a manual restore from the dashboard** — and the keep-alive
+> deliberately never touches Postgres, so a quiet week is a week with no database activity. Neon
+> wakes itself; Supabase does not. Two options that look viable and are not: **Render's own free
+> Postgres expires after 30 days**, and Aiven's free tier powers off on inactivity like Neon does.
 
 ### 2. Backblaze B2 — object storage (required)
 
@@ -227,11 +269,41 @@ Cloud project to create** — that requirement disappeared with OAuth.
 6. Fill in `S3_*` in `.env`, then run:
 
    ```bash
-   npm run storage:setup -- https://<your-web-app>.vercel.app
+   npm run storage:setup            # local development: PUBLIC_ORIGIN is enough
    ```
 
-   That applies both bucket-level settings for you (see below). Re-running is safe — it replaces
-   the configuration rather than appending to it.
+   That applies both bucket-level settings for you (see below).
+
+#### When this has to be run, and whether you can do local now and production later
+
+Yes — and that is the intended workflow.
+
+The script allow-lists `PUBLIC_ORIGIN` **plus every origin passed as an argument**, and each run
+**replaces** the whole configuration rather than appending to it, so the file is the source of
+truth and re-running is always safe. So:
+
+```bash
+npm run storage:setup                                    # while developing (localhost:3000)
+npm run storage:setup -- https://noom-web.vercel.app     # at deploy time — adds prod, keeps local
+```
+
+The second command keeps localhost working because `PUBLIC_ORIGIN` is still in the list; drop
+localhost later by pointing `PUBLIC_ORIGIN` at production and re-running.
+
+Timing, precisely:
+
+- **Nothing needs it today.** No code path uploads yet — that arrives with the storage governor in
+  Phase 2 and the upload flow in Phase 3.
+- **CORS must be right before the first browser upload**, and it is origin-specific, so it gets
+  re-run whenever an origin changes.
+- **The lifecycle rule is not origin-specific and is worth setting now.** It only matters once
+  uploads exist, but it is the rule that stops abandoned multipart parts accruing silently, and
+  the moment you want it is before the first upload, not after the first surprise.
+
+> A bucket created through the B2 console does not come configured for this. A default or
+> hand-edited CORS rule typically allows only `GET`/`HEAD`, from whatever origin was typed, with no
+> `ExposeHeaders` — which blocks uploads at the `PUT` and then again at `CompleteMultipartUpload`.
+> Run the script rather than clicking through the console.
 
 #### What `storage:setup` configures, and why both parts matter
 
@@ -288,17 +360,7 @@ Two options that look right and are not:
 This is not a nicety. The web app proxies to this API server-to-server, so a sleeping backend
 does not show up as a slow page — the proxy's own request times out first and the user gets a 504. Point the monitor at `/health/live`, never `/health`, for the Neon reason above.
 
-### 5. Upstash — Redis (optional locally, recommended in production)
-
-1. Create a Redis database at [upstash.com](https://upstash.com) (free: 500k commands/month).
-2. Copy the **REST** URL and token → `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`.
-
-Left unset, rate limiting logs a warning at boot and allows everything. With a single always-on
-instance an in-process counter would now technically work — but Render restarts and every deploy
-reset process memory, and a rate limit on a password endpoint that forgets itself on each deploy
-is not much of a rate limit. Redis also keeps the door open to more than one instance later.
-
-### 6. Sentry (optional)
+### 5. Sentry (optional)
 
 Create a Node project → copy the DSN → `SENTRY_DSN`. Unset means the SDK no-ops.
 
@@ -402,6 +464,10 @@ constraints are gone:
 - a real connection pool (`max: 5`);
 - `@nestjs/schedule` for §15.3's jobs — in-process, no HTTP endpoint, no `CRON_SECRET`, and safe
   to run unguarded precisely because the free plan cannot scale past one instance;
+- **rate limiting in process memory instead of Upstash Redis** — one fewer account, two fewer env
+  vars, two fewer dependencies, and no HTTP round trip in front of every sign-in. Same reasoning as
+  the scheduler: a single instance makes a local `Map` the global view, and the platform enforces
+  that rather than leaving it to discipline;
 - no request duration ceiling, which is what will make server-side transcript processing possible
   in Phase 6 instead of impossible;
 - websockets and SSE become available if §10.4's polling ever proves inadequate.
@@ -425,9 +491,12 @@ concurrency bounded.
   whoever typed it, and a forgotten password cannot be recovered. Nothing emails other people or
   treats `user.email` as an identity claim, so the blast radius is a junk account — but adding a
   transactional email provider is what closes this properly.
-- **Online password guessing.** `/auth/sign-in/email` is a guessing target in a way an OAuth
-  redirect never was. Better Auth's per-instance limiter is a backstop only, and it forgets
-  everything on each deploy and each Render restart — configure Upstash before this is public.
+- **Rate-limit counters do not survive a restart.** They live in process memory (§14.2), so every
+  deploy and every instance move hands out fresh budgets. That is a real weakening, though a mild
+  one: it happens at moments an attacker cannot choose, and online guessing is defeated by the
+  limit holding across the hours an attack takes, not across a deploy. If this ever needs to
+  survive restarts, a shared store comes back — but note that backing it with Postgres would put a
+  write on Neon's compute budget for every limited request.
 - **The keep-alive is a single point of failure.** If the pinger stops, the service sleeps, and
   because the web app reaches it through a server-side proxy the symptom is a 504 rather than a
   slow first load. Pick a pinger that alerts on failure (UptimeRobot does), and render the landing

@@ -121,20 +121,19 @@ describe('validateEnv', () => {
       ).not.toThrow();
     });
 
-    it('rejects an Upstash URL without its token', () => {
-      expect(() =>
-        validateEnv({ ...base, UPSTASH_REDIS_REST_URL: 'https://example.upstash.io' }),
-      ).toThrow(/UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN must be set together/);
-    });
+    /**
+     * Rate limiting moved in-process (§14.2). A deployment that still carries
+     * the old Upstash pair should boot and ignore them, not fail on an unknown
+     * key — env vars outlive the code that read them.
+     */
+    it('ignores leftover Upstash credentials rather than rejecting them', () => {
+      const env = validateEnv({
+        ...base,
+        UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+        UPSTASH_REDIS_REST_TOKEN: 'token',
+      });
 
-    it('accepts a complete Upstash pair', () => {
-      expect(() =>
-        validateEnv({
-          ...base,
-          UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
-          UPSTASH_REDIS_REST_TOKEN: 'token',
-        }),
-      ).not.toThrow();
+      expect(env).not.toHaveProperty('UPSTASH_REDIS_REST_URL');
     });
   });
 
