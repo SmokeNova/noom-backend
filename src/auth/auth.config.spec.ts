@@ -13,7 +13,6 @@ const env: AuthEnv = {
   NODE_ENV: 'test',
   BETTER_AUTH_SECRET: 'a'.repeat(32),
   PUBLIC_ORIGIN: 'http://localhost:3000',
-  BETTER_AUTH_BASE_PATH: '/auth',
 };
 
 describe('createAuth', () => {

@@ -12,12 +12,32 @@ import { z } from 'zod';
 
 const GIB = 1024 ** 3;
 
-/** Coerces `"1" | "true" | "yes"` (and the falsy equivalents) into a boolean. */
-const booleanish = z
-  .union([z.boolean(), z.string()])
-  .transform((v) =>
-    typeof v === 'boolean' ? v : ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase()),
-  );
+const TRUTHY = ['1', 'true', 'yes', 'on'];
+const FALSY = ['0', 'false', 'no', 'off', ''];
+
+/**
+ * Coerces `"1" | "true" | "yes" | "on"` (and the falsy equivalents) into a
+ * boolean, and **rejects anything else**.
+ *
+ * Treating every unrecognised string as `false` would be the friendlier-looking
+ * choice and the wrong one: `S3_FORCE_PATH_STYLE=treu` would quietly mean the
+ * opposite of what was written, which is exactly the class of bug rule 1 above
+ * exists to prevent. A typo has to fail at boot or the "validated at boot"
+ * guarantee only covers the variables nobody misspells.
+ */
+const booleanish = z.union([z.boolean(), z.string()]).transform((v, ctx) => {
+  if (typeof v === 'boolean') return v;
+
+  const normalised = v.trim().toLowerCase();
+  if (TRUTHY.includes(normalised)) return true;
+  if (FALSY.includes(normalised)) return false;
+
+  ctx.addIssue({
+    code: 'custom',
+    message: `expected a boolean (${[...TRUTHY, ...FALSY.filter(Boolean)].join(', ')}), got "${v}"`,
+  });
+  return z.NEVER;
+});
 
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -42,15 +62,9 @@ export const envSchema = z.object({
    * See IMPLEMENTATION_PLAN §2.4.2.
    */
   PUBLIC_ORIGIN: z.string().url(),
-  /**
-   * The path **this API** serves auth on, which is what Better Auth's router
-   * matches incoming requests against — so it must be the post-proxy path.
-   *
-   * The browser calls `/api/auth/*` on the web origin; the Next.js proxy strips
-   * `/api` and forwards `/auth/*` here. Setting this to `/api/auth` makes every
-   * auth route 404, because nothing ever arrives at that path.
-   */
-  BETTER_AUTH_BASE_PATH: z.string().startsWith('/').default('/auth'),
+  // The path this API serves auth on is not configurable: Better Auth's router,
+  // the controller's route prefix and the body-parser skip must all agree, and
+  // two of the three are code. It lives in `AUTH_BASE_PATH` (§7.1).
 
   // No OAuth client credentials: sign-in is email + password only (§7.2).
 

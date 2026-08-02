@@ -13,7 +13,8 @@ import { validateEnv } from './env.schema';
     NestConfigModule.forRoot({
       isGlobal: true,
       cache: true,
-      // `.env` only matters locally; on Vercel these arrive as real env vars.
+      // `.env` only matters locally; on Render these arrive as real env vars,
+      // set once in the dashboard from the `sync: false` list in `render.yaml`.
       envFilePath: ['.env.local', '.env'],
       validate: validateEnv,
     }),

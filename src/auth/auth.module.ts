@@ -26,7 +26,6 @@ import { OptionalAuthGuard } from './guards/optional-auth.guard';
           NODE_ENV: config.get('NODE_ENV', { infer: true }),
           BETTER_AUTH_SECRET: config.get('BETTER_AUTH_SECRET', { infer: true }),
           PUBLIC_ORIGIN: config.get('PUBLIC_ORIGIN', { infer: true }),
-          BETTER_AUTH_BASE_PATH: config.get('BETTER_AUTH_BASE_PATH', { infer: true }),
         }),
     },
     AuthService,

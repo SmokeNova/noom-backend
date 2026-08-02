@@ -3,15 +3,13 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import type { Env } from '../config/env.schema';
 import type { Database } from '../db/database.module';
 import * as schema from '../db/schema';
+import { AUTH_BASE_PATH } from './auth.constants';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword, verifyPassword } from './password';
 
 export type Auth = ReturnType<typeof createAuth>;
 
 /** Exactly the env this factory reads — nothing wider, so callers can't guess. */
-export type AuthEnv = Pick<
-  Env,
-  'NODE_ENV' | 'BETTER_AUTH_SECRET' | 'PUBLIC_ORIGIN' | 'BETTER_AUTH_BASE_PATH'
->;
+export type AuthEnv = Pick<Env, 'NODE_ENV' | 'BETTER_AUTH_SECRET' | 'PUBLIC_ORIGIN'>;
 
 /**
  * Better Auth lives inside NestJS because NestJS owns the database — that is
@@ -57,10 +55,11 @@ export function createAuth(db: Database, env: AuthEnv) {
      * deliberately so. The browser calls `/api/auth/sign-in/email` on :3000; the
      * proxy strips `/api` and this process sees `/auth/sign-in/email`. Set
      * `basePath` to the public `/api/auth` and every auth route 404s, because no
-     * request ever arrives under that prefix.
+     * request ever arrives under that prefix. `AuthController` and the
+     * body-parser skip read the same constant, so they cannot drift apart.
      */
     baseURL: env.PUBLIC_ORIGIN,
-    basePath: env.BETTER_AUTH_BASE_PATH,
+    basePath: AUTH_BASE_PATH,
     trustedOrigins: [env.PUBLIC_ORIGIN],
 
     emailAndPassword: {

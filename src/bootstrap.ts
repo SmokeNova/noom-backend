@@ -4,6 +4,7 @@ import { ExpressAdapter } from '@nestjs/platform-express';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { AUTH_BASE_PATH } from './auth/auth.constants';
 import { requestIdMiddleware } from './common/request-id.middleware';
 
 /**
@@ -49,9 +50,14 @@ export function configureApp(app: INestApplication): INestApplication {
 /**
  * Better Auth reads the raw request stream, so the body parser must not consume
  * it first. Express skips `json()` for `/auth/*` and lets Better Auth handle it.
+ *
+ * The prefix comes from `AUTH_BASE_PATH` rather than a literal: it is the same
+ * value Better Auth routes on, and a copy that drifted out of step would not
+ * fail loudly — auth requests would arrive with their body already consumed and
+ * the handler would hang.
  */
 function installBodyParsers(server: Express): void {
-  const isAuthRoute = (url: string) => url.startsWith('/auth');
+  const isAuthRoute = (url: string) => url.startsWith(AUTH_BASE_PATH);
 
   server.use((req, res, next) =>
     isAuthRoute(req.url) ? next() : express.json({ limit: '256kb' })(req, res, next),

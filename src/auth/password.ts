@@ -48,8 +48,20 @@ const ARGON2ID = 2 as Algorithm;
  * ~30 ms per hash on the dev machine, which is the intended shape: unnoticeable
  * on a single login, ruinous across a stolen database.
  *
- * These are safe on Vercel's 1 GB function memory. Raise `memoryCost` before
- * `timeCost` if you ever want a stronger setting.
+ * The hosting budget these have to fit is a Render free instance: **512 MB and
+ * 0.1 CPU**, shared by the whole long-lived process rather than handed fresh to
+ * one invocation. Two consequences, neither of which the defaults breach:
+ *
+ *  - Memory is charged *per hash in flight*, so 19 MiB is a per-concurrent-login
+ *    cost, not a fixed one. Sign-in is rate-limited (§14.2), which is what keeps
+ *    that number bounded — the limiter is a memory control here, not only an
+ *    anti-guessing one.
+ *  - 0.1 CPU means the ~30 ms measured on the dev machine is a floor, not a
+ *    prediction. Argon2id is deliberately CPU-bound, so measure on the instance
+ *    before assuming there is headroom.
+ *
+ * Raise `memoryCost` before `timeCost` if you ever want a stronger setting —
+ * but on 512 MB, check the concurrency arithmetic above first.
  */
 export const ARGON2_OPTIONS = {
   algorithm: ARGON2ID,

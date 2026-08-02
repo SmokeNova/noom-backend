@@ -31,9 +31,6 @@ describe('validateEnv', () => {
     expect(env.STORAGE_PROVIDER).toBe('b2');
     expect(env.S3_BUCKET).toBe('noom-media');
     expect(env.S3_FORCE_PATH_STYLE).toBe(false);
-    // The POST-proxy path this API serves, not the `/api/auth` the browser
-    // calls — Better Auth routes on it, so `/api/auth` here 404s everything.
-    expect(env.BETTER_AUTH_BASE_PATH).toBe('/auth');
     expect(env.RETENTION_DAYS).toBe(30);
   });
 
@@ -56,6 +53,24 @@ describe('validateEnv', () => {
     expect(env.RETENTION_DAYS).toBe(7);
     expect(env.STORAGE_WARN_RATIO).toBe(0.5);
     expect(env.S3_FORCE_PATH_STYLE).toBe(true);
+  });
+
+  /**
+   * The alternative — treating anything unrecognised as `false` — would make a
+   * typo mean the opposite of what was written, silently. "Validated at boot"
+   * has to cover misspellings or it only covers the variables nobody gets wrong.
+   */
+  it('rejects a misspelled boolean rather than reading it as false', () => {
+    expect(() => validateEnv({ ...base, S3_FORCE_PATH_STYLE: 'treu' })).toThrow(
+      /S3_FORCE_PATH_STYLE/,
+    );
+
+    for (const falsy of ['0', 'false', 'no', 'off', '']) {
+      expect(validateEnv({ ...base, S3_FORCE_PATH_STYLE: falsy }).S3_FORCE_PATH_STYLE).toBe(false);
+    }
+    for (const truthy of ['1', 'TRUE', ' yes ', 'on']) {
+      expect(validateEnv({ ...base, S3_FORCE_PATH_STYLE: truthy }).S3_FORCE_PATH_STYLE).toBe(true);
+    }
   });
 
   it.each(['DATABASE_URL', 'BETTER_AUTH_SECRET', 'PUBLIC_ORIGIN', 'S3_ENDPOINT'])(
