@@ -15,6 +15,13 @@
       "when": 1785364444917,
       "tag": "0001_governor_singleton_and_transcript_search",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1785680728479,
+      "tag": "0002_user_profile_onboarding",
+      "breakpoints": true
     }
   ]
 }

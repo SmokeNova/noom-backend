@@ -7,10 +7,11 @@ The frontend lives in a separate repository (`noom-frontend`, Next.js 16). The f
 architecture spec is `IMPLEMENTATION_PLAN.md`, one directory up — section numbers referenced
 throughout this repo (`§2.6.4`, `§14.1`, …) point there.
 
-**Status: baseline infrastructure complete.** Config, database schema, auth, object storage,
-rate limiting, and the cross-cutting layer are in place and tested. Feature routes (videos,
-upload, sharing, comments, views, transcripts, folders) are not built yet — see
-[Roadmap](#roadmap).
+**Status: baseline infrastructure complete, and Phase 1's server side with it.** Config, database
+schema, auth, object storage, rate limiting and the cross-cutting layer are in place and tested;
+sign-up now creates a `user_profile` row and `GET /me` answers with the user, their onboarding
+state and their quota usage. The remaining feature routes (videos, upload, sharing, comments,
+views, transcripts, folders) are not built yet — see [Roadmap](#roadmap).
 
 ---
 
@@ -88,6 +89,36 @@ checks and the DB adapter all remain, and each is a place to introduce a vulnera
 `emailAndPassword.password` lets us supply the Argon2id hasher, so we keep the risky machinery and
 still own the part we care about.
 
+**Every account gets a `user_profile` row.** A Better Auth `databaseHooks.user.create.after` hook
+writes it (`src/auth/auth.config.ts`), and it is where the app-owned columns live — display name,
+what onboarding collected, and the denormalized quota counters — kept out of Better Auth's `user`
+table so an upgrade cannot collide with them (§5.2).
+
+The hook runs _after_ the `user` row is committed rather than inside its transaction, so a failure
+there would otherwise leave an account that can sign in and then 500 on every request. It logs and
+swallows instead, and the read path recreates a missing row (`users/user-profile.repository.ts`).
+Rethrowing would be the worse outcome: sign-up would return an error for an address that is now
+taken, so trying again fails as a duplicate and the user is stuck.
+
+**Two routes exist on top of auth**, and the web app leans on both:
+
+| Route                 | Does                                                                                                                                                                                          |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /me`             | The signed-in user, their profile, `onboarding.completed`, quota usage, and `uploadsEnabled`. One round trip, because the Next.js layouts call it on every server render of a protected route |
+| `POST /me/onboarding` | Stores what the three onboarding steps collected and stamps `onboarding_completed_at`. Answers with the same body as `GET /me`                                                                |
+
+`onboarding.completed` is the field that stops a returning user being asked the same three
+questions after every sign-in. It is a **timestamp** in the database rather than a boolean —
+strictly more information for the same eight bytes — and it is stamped once: re-running the flow
+updates the answers without rewriting the date.
+
+**Auth writes are rate limited to 10 per 10 minutes per IP** (§14.2), on a `@Post` handler
+declared above the `@All` catch-all in `AuthController`. Reads are not: `get-session` is a cookie
+lookup, while `sign-in/email` is both an online guessing target and the one endpoint that spends
+19 MiB of a 512 MB instance per attempt, so the limiter is a memory control there as much as an
+anti-guessing one. The e2e suite asserts the split, because reversing the two declarations would
+leave auth working with the limit silently gone.
+
 **Not enabled, because there is no way to send email:** address verification and password reset.
 Without a domain there is no transactional mail provider, so a verification link would never
 arrive and "forgot password" would dead-end. Adding a provider (Resend, Postmark, SES) is the
@@ -124,6 +155,7 @@ src/
 │  ├─ schema/              Drizzle tables, one file per domain
 │  └─ database.module.ts   Pool + Drizzle client providers
 ├─ auth/                   Better Auth instance, Argon2id hasher, controller, guards
+├─ users/                  GET /me, onboarding completion, the user_profile row
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
 ├─ ratelimit/              in-process sliding window, @RateLimit decorator, guard
 ├─ common/                 Exception filter, logging interceptor, ProxyGuard, ids, QUOTAS
@@ -412,6 +444,12 @@ sign-in, session resolution from the cookie, wrong password (401), password unde
 parameters — no plaintext. An unknown email returns exactly the same 401 body as a wrong password,
 so sign-in does not leak which addresses are registered.
 
+The Phase 1 additions were verified the same way, against the same live Neon project: signing up
+wrote a `user_profile` row with the name from the form, `GET /me` returned it with
+`onboarding.completed: false`, `POST /me/onboarding` flipped it to `true` and persisted the
+answers, a second `GET /me` agreed, a body with an unknown key was rejected 400, and `/me` without
+a cookie was 401.
+
 Not yet present, and deliberately so: Testcontainers integration tests. They arrive with the
 storage governor in Phase 2, where the thing worth testing (N concurrent `upload/init` calls
 against a budget with room for one must produce exactly one success) actually needs a real
@@ -527,8 +565,9 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
 
 - [x] **Phase 0 — Foundation.** Nest skeleton, `/health`, Drizzle schema + first migration, auth
       wired, storage port, rate limiting, config validation, security middleware.
-- [ ] **Phase 1 — Auth.** Sign-up / sign-in screens, `user_profile` creation hook, `GET /me`,
-      protected routes, session surviving a hard refresh in Safari.
+- [x] **Phase 1 — Auth.** `user_profile` creation hook, `GET /me`, `POST /me/onboarding`, auth
+      writes rate limited. The screens, the protected routes and the Safari hard-refresh check are
+      the web app's half of this phase and live in `noom-frontend`.
 - [ ] **Phase 2 — Record & upload.** Multipart upload, per-user quotas, and the storage governor
       built in from the first upload, not retrofitted.
 - [ ] **Phase 3 — Playback.** Presigned GETs, seeking correct in Chrome/Firefox/Safari.
