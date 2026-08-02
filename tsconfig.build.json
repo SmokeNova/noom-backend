@@ -1,4 +1,9 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", "test", "dist", "**/*spec.ts"]
+  // Scoped to `src` so the emitted rootDir stays there and `dist/main.js` lands
+  // where Render's start command expects it. Widening this (letting
+  // `drizzle.config.ts` or `scripts/` in) silently shifts every output down a
+  // level into `dist/src/`, and the deploy then fails with "cannot find module".
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist", "test", "**/*.spec.ts"]
 }

@@ -1,0 +1,76 @@
+# Render Blueprint — the deployment contract, in the repo rather than in a
+# dashboard nobody can diff. See IMPLEMENTATION_PLAN §2.3.
+#
+# To use it: Render dashboard → Blueprints → New Blueprint Instance → point at
+# this repo. Everything below is applied automatically; only the secrets marked
+# `sync: false` have to be typed in once.
+#
+# Two things this file cannot do for you, both covered in the README:
+#   1. The keep-alive ping. Render's own cron jobs carry a $1/month minimum per
+#      job, so they are not free — the pinger lives outside Render.
+#   2. Setting the daily caps on the Backblaze bucket.
+services:
+  - type: web
+    name: noom-api
+    runtime: node
+    plan: free
+    # Matched to the Neon project, which is on AWS ap-southeast-1. Every query
+    # pays this round trip, and a mismatched region silently adds ~200 ms to
+    # each one — the single easiest performance mistake to make here.
+    region: singapore
+    branch: main
+
+    # `npm ci` not `npm install` — the lockfile is the point, and it is what
+    # guarantees @node-rs/argon2 resolves its prebuilt linux-x64-gnu binary
+    # rather than trying to compile on a 0.1 CPU instance.
+    buildCommand: npm ci && npm run build
+    startCommand: node dist/main.js
+
+    # Liveness, not readiness. A dependency-aware check answers 503 whenever
+    # Neon happens to be suspended, and Render would read that as a failed
+    # deploy and roll back a healthy release.
+    healthCheckPath: /health/live
+
+    autoDeploy: true
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # PORT is injected by Render (10000 by default) and must not be pinned
+      # here — `main.ts` reads it and binds 0.0.0.0.
+      - key: LOG_LEVEL
+        value: log
+
+      # ── Secrets: set once in the dashboard, never committed ───────────────
+      # Neon's POOLED endpoint (the `-pooler` host), not the direct one.
+      - key: DATABASE_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      # Must match the value the Next.js app sends as `x-proxy-secret`.
+      - key: PROXY_SHARED_SECRET
+        sync: false
+      - key: IP_HASH_SALT
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      # Must be set explicitly. The schema defaults it to `us-west-004`, which is
+      # wrong for any other B2 region and fails as a signature error rather than
+      # as anything that mentions the region.
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      # The origin the BROWSER uses — the Vercel web app, not this service.
+      - key: PUBLIC_ORIGIN
+        sync: false
+
+      # ── Optional ─────────────────────────────────────────────────────────
+      # Nothing for rate limiting: it runs in this process (§14.2), which is
+      # correct precisely because `plan: free` cannot scale past one instance.
+      - key: SENTRY_DSN
+        sync: false

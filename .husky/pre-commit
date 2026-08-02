@@ -1,1 +1,21 @@
+#!/bin/sh
+#
+# Fast checks only — anything slow belongs in pre-push or CI, because a hook that
+# takes a minute is a hook people start bypassing with --no-verify.
+
+set -e
+
+# 1. Branch naming convention (see .husky/branch-name.sh).
+sh "$(dirname "$0")/branch-name.sh"
+
+# 2. Lint + format the staged files.
 npx lint-staged
+
+# 3. Type-check the whole project. lint-staged only sees staged files, so it
+#    cannot catch a change that breaks a *different* file's types — which is the
+#    most common way a red build reaches CI.
+npm run typecheck
+
+# 4. Tests. The suite has no network or database dependency by design, so it runs
+#    in a few seconds and there is no excuse not to.
+npm test
