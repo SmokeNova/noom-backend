@@ -133,6 +133,15 @@ src/
 Feature modules (`videos/`, `upload/`, `comments/`, `views/`, `sharing/`, `transcripts/`,
 `folders/`, `jobs/`) join `src/` as each phase below is built.
 
+### Codebase map
+
+`graphify-out/` holds a generated knowledge graph of this repo ([graphify](https://graphify.com/)) —
+`GRAPH_REPORT.md` for a human-readable architecture overview, `graph.json` for the queryable graph.
+It's committed so it's available on clone, and a git hook (`.husky/post-commit`) rebuilds it in the
+background after every commit — no manual regeneration needed. Claude Code is instructed (see
+`CLAUDE.md`) to query it instead of grepping the repo for architecture questions. To rebuild by hand:
+`graphify update .` (requires `uv tool install graphifyy` — no API key, AST-only).
+
 ---
 
 ## Getting started
