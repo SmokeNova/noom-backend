@@ -1,31 +1,31 @@
 # Graph Report - noom-backend  (2026-08-02)
 
 ## Corpus Check
-- 90 files · ~37,202 words
+- 100 files · ~44,947 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 521 nodes · 772 edges · 57 communities (25 shown, 32 thin omitted)
-- Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 4 edges (avg confidence: 0.8)
+- 576 nodes · 914 edges · 61 communities (28 shown, 33 thin omitted)
+- Extraction: 100% EXTRACTED · 0% INFERRED · 0% AMBIGUOUS · INFERRED: 2 edges (avg confidence: 0.8)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `e8f06c40`
+- Built from commit: `fa0f90b2`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - app.module.ts
-- auth.module.ts
+- AuthController
 - auth.config.ts
 - StorageProvider
 - videos.ts
 - dependencies
 - scripts
-- ratelimit.guard.ts
+- auth.module.ts
 - compilerOptions
-- app.e2e-spec.ts
-- database.module.ts
+- bootstrap.ts
+- HealthService
 - exclude
 - AllExceptionsFilter
 - devDependencies
@@ -68,6 +68,10 @@
 - vitest
 - @vitest/coverage-v8
 - @commitlint/cli
+- tsconfig.scripts.json
+- Res
+- UsersService
+- storage.constants.ts
 
 ## God Nodes (most connected - your core abstractions)
 1. `compilerOptions` - 22 edges
@@ -76,43 +80,43 @@
 4. `S3StorageProvider` - 16 edges
 5. `RateLimitService` - 13 edges
 6. `Noom API` - 11 edges
-7. `AuthService` - 10 edges
-8. `HealthService` - 10 edges
-9. `user` - 9 edges
-10. `REQUEST_USER_KEY` - 8 edges
+7. `UsersService` - 11 edges
+8. `Database` - 11 edges
+9. `AuthService` - 10 edges
+10. `HealthService` - 10 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `build()` --references--> `test`  [EXTRACTED]
   src/health/health.controller.spec.ts → package.json
-- `createAuth()` --indirect_call--> `hashPassword()`  [INFERRED]
-  src/auth/auth.config.ts → src/auth/password.ts
-- `createAuth()` --indirect_call--> `verifyPassword()`  [INFERRED]
-  src/auth/auth.config.ts → src/auth/password.ts
 - `configureApp()` --indirect_call--> `requestIdMiddleware()`  [INFERRED]
   src/bootstrap.ts → src/common/request-id.middleware.ts
 - `bootstrap()` --calls--> `createExpressApp()`  [EXTRACTED]
   src/main.ts → src/bootstrap.ts
+- `run()` --calls--> `requestIdMiddleware()`  [EXTRACTED]
+  src/common/request-id.middleware.spec.ts → src/common/request-id.middleware.ts
+- `ContextInput` --references--> `RateLimitOptions`  [EXTRACTED]
+  src/ratelimit/ratelimit.guard.spec.ts → src/ratelimit/ratelimit.decorator.ts
 
 ## Import Cycles
 - None detected.
 
-## Communities (57 total, 32 thin omitted)
+## Communities (61 total, 33 thin omitted)
 
 ### Community 0 - "app.module.ts"
-Cohesion: 0.07
-Nodes (25): AppController, Controller, Get, AuthModule, Global, Module, CommonModule, Global (+17 more)
+Cohesion: 0.06
+Nodes (32): AppController, Controller, Get, AuthModule, Global, Module, CommonModule, Global (+24 more)
 
-### Community 1 - "auth.module.ts"
-Cohesion: 0.09
-Nodes (23): All, Req, Auth, AUTH_BASE_PATH, AUTH_INSTANCE, REQUEST_USER_KEY, AuthController, Controller (+15 more)
+### Community 1 - "AuthController"
+Cohesion: 0.15
+Nodes (11): All, Req, Res, Auth, AuthController, Controller, Inject, Post (+3 more)
 
 ### Community 2 - "auth.config.ts"
-Cohesion: 0.33
-Nodes (10): AuthEnv, createAuth(), db, env, ARGON2_OPTIONS, ARGON2ID, hashPassword(), PASSWORD_MAX_LENGTH (+2 more)
+Cohesion: 0.10
+Nodes (31): AuthEnv, createAuth(), logger, db, env, ARGON2_OPTIONS, ARGON2ID, hashPassword() (+23 more)
 
 ### Community 3 - "StorageProvider"
-Cohesion: 0.06
-Nodes (20): COMMENT_REACTIONS, CommentReaction, QUOTAS, RECORDING, isNotFound(), S3StorageOptions, S3StorageProvider, OPTIONS (+12 more)
+Cohesion: 0.07
+Nodes (11): isNotFound(), S3StorageOptions, S3StorageProvider, OPTIONS, Injectable, PART_URL_TTL_SEC, PLAYBACK_URL_TTL_SEC, BucketUsage (+3 more)
 
 ### Community 4 - "videos.ts"
 Cohesion: 0.12
@@ -126,25 +130,25 @@ Nodes (33): @aws-sdk/client-s3, @aws-sdk/s3-request-presigner, better-auth, driz
 Cohesion: 0.07
 Nodes (29): author, description, engines, node, license, name, private, scripts (+21 more)
 
-### Community 7 - "ratelimit.guard.ts"
-Cohesion: 0.09
-Nodes (15): getClientIp(), header(), RATE_LIMIT_KEY, RateLimitOptions, RateLimitScope, RateLimitGuard, ContextInput, Injectable (+7 more)
+### Community 7 - "auth.module.ts"
+Cohesion: 0.07
+Nodes (24): AUTH_INSTANCE, REQUEST_USER_KEY, AuthService, SessionUser, Injectable, CurrentUser, AuthGuard, USER (+16 more)
 
 ### Community 8 - "compilerOptions"
 Cohesion: 0.09
 Nodes (22): compilerOptions, allowSyntheticDefaultImports, baseUrl, declaration, emitDecoratorMetadata, esModuleInterop, experimentalDecorators, forceConsistentCasingInFileNames (+14 more)
 
-### Community 9 - "app.e2e-spec.ts"
-Cohesion: 0.16
-Nodes (14): AppModule, Module, configureApp(), createExpressApp(), installBodyParsers(), getRequestId(), REQUEST_ID_HEADER, requestIdMiddleware() (+6 more)
+### Community 9 - "bootstrap.ts"
+Cohesion: 0.15
+Nodes (14): AppModule, Module, AUTH_BASE_PATH, configureApp(), createExpressApp(), installBodyParsers(), LoggingInterceptor, statusOf() (+6 more)
 
-### Community 10 - "database.module.ts"
-Cohesion: 0.11
-Nodes (19): HttpCode, Database, DRIZZLE, HealthController, LivenessReport, DEGRADED, OK, Controller (+11 more)
+### Community 10 - "HealthService"
+Cohesion: 0.15
+Nodes (12): HttpCode, HealthController, LivenessReport, DEGRADED, OK, Controller, Get, Res (+4 more)
 
 ### Community 11 - "exclude"
-Cohesion: 0.12
-Nodes (15): dist, node_modules, scripts/**/*.ts, **/*.spec.ts, src/**/*, test, exclude, extends (+7 more)
+Cohesion: 0.20
+Nodes (9): dist, node_modules, **/*.spec.ts, src/**/*, test, exclude, extends, include (+1 more)
 
 ### Community 12 - "AllExceptionsFilter"
 Cohesion: 0.27
@@ -182,25 +186,37 @@ Nodes (26): 1. Neon — Postgres (required), 2. Backblaze B2 — object storage 
 Cohesion: 0.50
 Nodes (3): post-checkout script, GRAPHIFY_REBUILD_LOG, PYTHONHASHSEED
 
+### Community 57 - "tsconfig.scripts.json"
+Cohesion: 0.25
+Nodes (7): scripts/**/*.ts, compilerOptions, module, moduleResolution, extends, include, ./tsconfig.json
+
+### Community 59 - "UsersService"
+Cohesion: 0.10
+Nodes (16): Body, CurrentUser, Get, Injectable, CompleteOnboardingDto, CompleteOnboardingInput, completeOnboardingSchema, MeController (+8 more)
+
+### Community 60 - "storage.constants.ts"
+Cohesion: 0.23
+Nodes (10): COMMENT_REACTIONS, CommentReaction, QUOTAS, RECORDING, MAX_PARTS, PART_SIZE, partCountFor(), PLAYBACK_URL_TTL_RESTRICTED_SEC (+2 more)
+
 ## Knowledge Gaps
-- **164 isolated node(s):** `graphify`, `Stack`, `Authentication`, `Deliberate deviations from the plan`, `Codebase map` (+159 more)
+- **172 isolated node(s):** `Stack`, `Authentication`, `Deliberate deviations from the plan`, `Codebase map`, `Scripts` (+167 more)
   These have ≤1 connection - possible missing edges or undocumented components.
-- **32 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **33 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `build()` connect `scripts` to `database.module.ts`?**
-  _High betweenness centrality (0.275) - this node is a cross-community bridge._
-- **What connects `graphify`, `Stack`, `Authentication` to the rest of the system?**
-  _164 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Why does `build()` connect `scripts` to `HealthService`?**
+  _High betweenness centrality (0.267) - this node is a cross-community bridge._
+- **What connects `Stack`, `Authentication`, `Deliberate deviations from the plan` to the rest of the system?**
+  _172 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `app.module.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.07422402159244265 - nodes in this community are weakly interconnected._
-- **Should `auth.module.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.09080841638981174 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.06205673758865248 - nodes in this community are weakly interconnected._
+- **Should `auth.config.ts` be split into smaller, more focused modules?**
+  _Cohesion score 0.09574468085106383 - nodes in this community are weakly interconnected._
 - **Should `StorageProvider` be split into smaller, more focused modules?**
-  _Cohesion score 0.058823529411764705 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.07057057057057058 - nodes in this community are weakly interconnected._
 - **Should `videos.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.11764705882352941 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.12100840336134454 - nodes in this community are weakly interconnected._
 - **Should `dependencies` be split into smaller, more focused modules?**
   _Cohesion score 0.06060606060606061 - nodes in this community are weakly interconnected._
