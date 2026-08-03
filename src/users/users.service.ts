@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
-import { appState, userProfile } from '../db/schema';
+import { APP_STATE_ID, appState, userProfile } from '../db/schema';
 import type { CompleteOnboardingInput } from './dto/complete-onboarding.dto';
 import { loadUserProfile, type UserProfileRow } from './user-profile.repository';
 
@@ -139,11 +139,17 @@ export class UsersService {
    * reads as enabled and says so loudly. Nothing is at risk in doing that: the
    * gate that actually admits bytes is in `upload/init`, and it reads this row
    * under `FOR UPDATE` for itself.
+   *
+   * The `id = 1` is redundant against the `CHECK (id = 1)` constraint, which
+   * already makes a second row impossible. It is there so the query says which
+   * row it wants rather than "any row, there should only be one" — the same
+   * predicate the governor's `FOR UPDATE` read will carry.
    */
   private async uploadsEnabled(): Promise<boolean> {
     const [state] = await this.db
       .select({ uploadsEnabled: appState.uploadsEnabled })
       .from(appState)
+      .where(eq(appState.id, APP_STATE_ID))
       .limit(1);
 
     if (!state) {
