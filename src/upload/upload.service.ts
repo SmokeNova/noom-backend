@@ -138,11 +138,24 @@ export class UploadService {
     const signed = await this.storage.signPartUrls(row.storageKey, uploadId, parts);
     const lengthByPart = new Map(parts.map((p) => [p.partNumber, p.contentLength]));
 
-    return signed.map(({ partNumber, url }) => ({
-      partNumber,
-      url,
-      contentLength: lengthByPart.get(partNumber) ?? 0,
-    }));
+    return signed.map(({ partNumber, url }) => {
+      const contentLength = lengthByPart.get(partNumber);
+      if (contentLength === undefined) {
+        /**
+         * The provider answered with a part number nobody asked for. Defaulting
+         * to 0 here — which this replaces — would hand the client a URL signed
+         * for one length while telling it another, and the only symptom would be
+         * a 403 from the bucket at upload time with nothing pointing back here.
+         * A provider that cannot round-trip a part number has broken the one
+         * invariant the byte ceiling rests on, so it fails loudly instead.
+         */
+        throw new InternalServerErrorException({
+          error: 'part_url_mismatch',
+          message: 'The storage provider returned a part that was not requested.',
+        });
+      }
+      return { partNumber, url, contentLength };
+    });
   }
 
   /**

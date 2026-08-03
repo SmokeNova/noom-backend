@@ -51,6 +51,16 @@ describe('Noom API (e2e)', () => {
   const db = fakeDatabase();
   const getSession = vi.fn().mockResolvedValue(null);
 
+  /**
+   * One object, referenced by both the provider and its own `transaction` — see
+   * the note at `overrideProvider(DRIZZLE)` for why it is not a spread.
+   */
+  const fakeDrizzle: Record<string, unknown> = {
+    ...db.db,
+    execute: vi.fn().mockResolvedValue([]),
+  };
+  fakeDrizzle.transaction = (fn: (tx: unknown) => unknown) => fn(fakeDrizzle);
+
   /** Answers `GET /me`'s two reads: the profile row, then the storage ledger. */
   const seedMeReads = () => {
     db.select.mockReturnValueOnce(queryResult([PROFILE_ROW]));
@@ -65,17 +75,18 @@ describe('Noom API (e2e)', () => {
       .useValue({ end: vi.fn() })
       .overrideProvider(DRIZZLE)
       /**
-       * `transaction` runs its callback against the same fake rather than
-       * opening anything: what these tests exercise is which requests are
-       * refused and with what code, and the transactional behaviour that
-       * actually matters is covered against a real Postgres in
+       * `transaction` runs its callback against **this same object**, not a
+       * fresh spread of `db.db`. A copy would be missing every override defined
+       * here — `execute` today, whatever gets added tomorrow — so the same call
+       * would work outside a transaction and throw inside one, which is exactly
+       * the difference these tests are least equipped to notice.
+       *
+       * Nothing is actually opened: what these tests exercise is which requests
+       * are refused and with what code, and the transactional behaviour that
+       * genuinely matters is covered against a real Postgres in
        * `storage-governor.integration.spec.ts`.
        */
-      .useValue({
-        ...db.db,
-        execute: vi.fn().mockResolvedValue([]),
-        transaction: (fn: (tx: unknown) => unknown) => fn({ ...db.db }),
-      })
+      .useValue(fakeDrizzle)
       .overrideProvider(STORAGE_PROVIDER)
       .useValue({
         ping: vi.fn().mockResolvedValue(undefined),

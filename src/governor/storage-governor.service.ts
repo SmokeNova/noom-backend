@@ -376,7 +376,7 @@ export class StorageGovernorService {
         `Bucket holds ${actualBytes} bytes, at or past the trip line of ` +
           `${Math.round(this.budgetBytes * this.tripRatio)} — disabling uploads`,
       );
-      await this.setUploadsEnabled(false, 'storage_full');
+      await this.trip();
     }
   }
 
@@ -388,9 +388,39 @@ export class StorageGovernorService {
   async maybeUntrip(): Promise<void> {
     const state = await this.state();
     if (state.uploadsEnabled || state.uploadsDisabledReason !== 'storage_full') return;
-    if (isOverTripRatio(state.storageBytesUsed, this.budgetBytes, this.tripRatio)) return;
+
+    /**
+     * Measured against the **bucket**, not just the ledger.
+     *
+     * `recordReconcile` trips on the bucket's number precisely because the
+     * ledger can be wrong, so an untrip that consulted only the ledger would
+     * undo it under positive drift — bucket holding more than the rows account
+     * for — and the reconcile job would trip the switch and lift it again three
+     * lines later. The kill switch would then never hold in the one case it
+     * exists for. `reconciledBytes` is written immediately before this runs, so
+     * taking the larger of the two costs nothing in the healthy case.
+     */
+    const occupancy = Math.max(state.storageBytesUsed, state.reconciledBytes ?? 0);
+    if (isOverTripRatio(occupancy, this.budgetBytes, this.tripRatio)) return;
 
     await this.setUploadsEnabled(true, 'storage_full');
+  }
+
+  /**
+   * Pulls the automatic kill switch — unless a human has already pulled theirs.
+   *
+   * Relabelling a `manual` pause as `storage_full` would not merely lose the
+   * reason: it would hand `maybeUntrip()` a pause it believes it owns, and an
+   * operator's deliberate stop would be undone by a job six hours later. Any
+   * existing pause is left exactly as it is, which also keeps
+   * `uploadsDisabledAt` reading as when uploads actually stopped rather than
+   * when the last job noticed.
+   */
+  private async trip(): Promise<void> {
+    const state = await this.state();
+    if (!state.uploadsEnabled) return;
+
+    await this.setUploadsEnabled(false, 'storage_full');
   }
 
   private reservationExpiry(): Date {
@@ -407,7 +437,7 @@ export class StorageGovernorService {
     );
 
     if (isOverTripRatio(state.storageBytesUsed, this.budgetBytes, this.tripRatio)) {
-      await this.setUploadsEnabled(false, 'storage_full');
+      await this.trip();
     }
   }
 }

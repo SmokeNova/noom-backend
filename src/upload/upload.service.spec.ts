@@ -157,7 +157,7 @@ describe('UploadService.partUrls', () => {
    * The structural byte ceiling (§2.6.3). Without this a client could ask for
    * part 4, 5, 6… of a three-part video and push 8 MiB at each one.
    */
-  it('refuses a part number past the video s part count', async () => {
+  it("refuses a part number past the video's part count", async () => {
     const { service, governor } = build();
 
     await expect(
@@ -174,6 +174,22 @@ describe('UploadService.partUrls', () => {
     await expect(
       service.partUrls(USER as never, 'video-1', { partNumbers: [1] }),
     ).rejects.toMatchObject({ status: 409, response: { error: 'upload_not_started' } });
+  });
+
+  /**
+   * The signed length and the advertised one have to be the same number or the
+   * ceiling is a fiction. If the provider ever answers with a part nobody asked
+   * for, the honest response is a 500 here rather than a URL carrying a length
+   * the client was not told about — that surfaces as a bare 403 from the bucket,
+   * mid-upload, with nothing pointing back at this method.
+   */
+  it('fails loudly if the provider signs a part that was never requested', async () => {
+    const { service, storage } = build();
+    storage.signPartUrls.mockResolvedValue([{ partNumber: 99, url: 'https://signed/99' }]);
+
+    await expect(
+      service.partUrls(USER as never, 'video-1', { partNumbers: [1] }),
+    ).rejects.toMatchObject({ status: 500, response: { error: 'part_url_mismatch' } });
   });
 
   it('caps a 150 MB video at 19 parts, so the ceiling is 19 x 8 MiB', async () => {

@@ -58,9 +58,15 @@ export class StorageSweeperJob {
 
   /**
    * An `init` that never completed holds budget no object occupies — a leaked
-   * reservation is a self-inflicted outage (§5.9). The video goes with it: the
-   * upload is an hour stale, and leaving a draft behind would keep the user's
-   * quota slot occupied by a recording that no longer exists anywhere.
+   * reservation is a self-inflicted outage (§5.9) — so the *global* reservation
+   * is released here and the multipart upload aborted.
+   *
+   * The **user's** quota slot is deliberately not refunded. The row is marked
+   * `failed` rather than soft-deleted, so it stays in the library behind a
+   * "Failed" badge: the user recorded something, it did not upload, and telling
+   * them that is worth more than the slot. Deleting it refunds the slot the
+   * usual way (§8.5). Silently disappearing a 300-second take because a job ran
+   * would be the worse trade.
    */
   private async releaseExpiredReservations(): Promise<number> {
     const expired = await this.governor.findExpiredReservations();

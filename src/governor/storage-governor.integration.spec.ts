@@ -341,15 +341,49 @@ describeIfDb('StorageGovernorService (real Postgres)', () => {
     expect(state.reconcileDriftBytes).toBe(BUDGET + MIB);
   }, 30_000);
 
-  it('lifts an automatic pause once occupancy falls back, but never a manual one', async () => {
+  it('lifts an automatic pause once occupancy falls back', async () => {
+    const governor = governorWith();
+
+    await governor.recordReconcile(BUDGET + MIB, 0);
+    expect((await governor.state()).uploadsEnabled).toBe(false);
+
+    // Occupancy has genuinely fallen: the bucket agrees, not just the ledger.
+    await governor.recordReconcile(MIB, MIB);
+    await governor.maybeUntrip();
+
+    expect((await governor.state()).uploadsEnabled).toBe(true);
+  }, 30_000);
+
+  /**
+   * The reconcile job trips on the bucket's number and then calls `maybeUntrip`
+   * a few lines later. An untrip that consulted only the ledger would undo the
+   * trip in the same run whenever the two disagree — which is the one case the
+   * kill switch exists for.
+   */
+  it('does not lift a pause the bucket still justifies, whatever the ledger says', async () => {
     const governor = governorWith();
 
     await governor.recordReconcile(BUDGET + MIB, 0);
     await governor.maybeUntrip();
-    expect((await governor.state()).uploadsEnabled).toBe(true);
+
+    expect((await governor.state()).uploadsEnabled).toBe(false);
+  }, 30_000);
+
+  it('never lifts, or relabels, a manual pause', async () => {
+    const governor = governorWith();
 
     await governor.setUploadsEnabled(false, 'manual');
+
+    // A trip on top of a manual pause must leave the reason alone: relabelling
+    // it `storage_full` would make the next untrip believe it owns this pause.
+    await governor.recordReconcile(BUDGET + MIB, 0);
+    expect((await governor.state()).uploadsDisabledReason).toBe('manual');
+
+    await governor.recordReconcile(0, 0);
     await governor.maybeUntrip();
-    expect((await governor.state()).uploadsEnabled).toBe(false);
+
+    const state = await governor.state();
+    expect(state.uploadsEnabled).toBe(false);
+    expect(state.uploadsDisabledReason).toBe('manual');
   }, 30_000);
 });
