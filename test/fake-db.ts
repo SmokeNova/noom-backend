@@ -32,10 +32,25 @@ const BUILDER_METHODS = [
 
 type BuilderMethod = (typeof BUILDER_METHODS)[number];
 
+/** Every call's full argument list, per method, in the order they were made. */
+type BuilderCalls = Partial<Record<BuilderMethod, unknown[][]>>;
+
+/**
+ * What a fake chain is: a thenable that resolves the rows, plus the builder
+ * methods, each returning the chain again.
+ *
+ * Typed as itself rather than as `T[]` so a spec cannot reach for `.length` or
+ * index into it and quietly get `undefined` — awaiting is the only way to the
+ * rows, which is how the real builder behaves too.
+ */
+export type FakeQueryBuilder<T> = PromiseLike<T[]> & {
+  [M in BuilderMethod]: (...args: unknown[]) => FakeQueryBuilder<T>;
+};
+
 const CALLS = Symbol('fake-db-calls');
 
-export function queryResult<T>(rows: T[]): T[] {
-  const calls: Partial<Record<BuilderMethod, unknown[]>> = {};
+export function queryResult<T>(rows: T[]): FakeQueryBuilder<T> {
+  const calls: BuilderCalls = {};
 
   const node: Record<string | symbol, unknown> = {
     [CALLS]: calls,
@@ -44,22 +59,25 @@ export function queryResult<T>(rows: T[]): T[] {
   };
 
   for (const method of BUILDER_METHODS) {
-    node[method] = (arg: unknown) => {
-      (calls[method] ??= []).push(arg);
+    // Variadic, and the whole list is kept: `orderBy(a, b)` is one call with two
+    // arguments, not two calls, and a fake that dropped the rest would go on
+    // silently answering `payloadOf` with the first.
+    node[method] = (...args: unknown[]) => {
+      (calls[method] ??= []).push(args);
       return node;
     };
   }
 
-  return node as unknown as T[];
+  return node as unknown as FakeQueryBuilder<T>;
 }
 
-/** The first argument a chain saw for `.values(...)` / `.set(...)`, etc. */
+/** The first argument the chain's first `.values(...)` / `.set(...)` saw. */
 export function payloadOf<T = Record<string, unknown>>(
   builder: unknown,
   method: BuilderMethod,
 ): T | undefined {
-  const calls = (builder as Record<symbol, Partial<Record<BuilderMethod, unknown[]>>>)[CALLS];
-  return calls?.[method]?.[0] as T | undefined;
+  const calls = (builder as Record<symbol, BuilderCalls | undefined>)[CALLS];
+  return calls?.[method]?.[0]?.[0] as T | undefined;
 }
 
 export interface FakeDatabase {
