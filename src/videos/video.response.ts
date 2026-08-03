@@ -26,6 +26,16 @@ export interface VideoResponse {
   hasAudio: boolean;
   /** Presigned GET, or null until the poster frame has been uploaded (§8.3). */
   thumbnailUrl: string | null;
+  /**
+   * Presigned GET for the recording itself, or null.
+   *
+   * Null on the **list** endpoint by design, and null for anything not `ready`.
+   * A playback URL is a bearer token for the object (§15.1) — minting ten of
+   * them into the library's HTML so that at most one might be clicked would put
+   * nine unnecessary six-hour grants on the page. The single-video read is where
+   * playback is actually about to happen, so that is where it is signed.
+   */
+  playbackUrl: string | null;
   viewCount: number;
   commentCount: number;
   folderId: string | null;
@@ -33,7 +43,11 @@ export interface VideoResponse {
   updatedAt: string;
 }
 
-export function toVideoResponse(row: VideoRow, thumbnailUrl: string | null): VideoResponse {
+export function toVideoResponse(
+  row: VideoRow,
+  thumbnailUrl: string | null,
+  playbackUrl: string | null = null,
+): VideoResponse {
   return {
     id: row.id,
     slug: row.slug,
@@ -49,6 +63,7 @@ export function toVideoResponse(row: VideoRow, thumbnailUrl: string | null): Vid
     recordingMode: row.recordingMode,
     hasAudio: row.hasAudio,
     thumbnailUrl,
+    playbackUrl,
     viewCount: row.viewCount,
     commentCount: row.commentCount,
     folderId: row.folderId,

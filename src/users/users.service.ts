@@ -38,11 +38,20 @@ export interface MeResponse {
     completed: boolean;
     completedAt: string | null;
   };
+  /**
+   * The allowance, and how much of it is gone.
+   *
+   * `videoCount` against `maxVideos` is the limit; `maxVideoDurationSec` is the
+   * other half of it and is sent so the web app never has to hard-code "5
+   * minutes" of its own. `storageBytes` is reported but **not** capped — see
+   * the note on `QUOTAS` — so there is deliberately no `maxStorageBytes` here
+   * for a meter to divide by.
+   */
   usage: {
     videoCount: number;
     maxVideos: number;
+    maxVideoDurationSec: number;
     storageBytes: number;
-    maxStorageBytes: number;
   };
   /**
    * The global upload kill switch (§2.6.4 step 6). Advisory here: it exists so
@@ -121,8 +130,8 @@ export class UsersService {
       usage: {
         videoCount: profile.videoCount,
         maxVideos: QUOTAS.maxVideosPerUser,
+        maxVideoDurationSec: QUOTAS.maxVideoDurationSec,
         storageBytes: profile.storageBytes,
-        maxStorageBytes: QUOTAS.maxTotalBytesPerUser,
       },
       uploadsEnabled,
     };

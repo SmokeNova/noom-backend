@@ -11,11 +11,23 @@ const GIB = 1024 ** 3;
  * kill switch in §2.6.4.
  */
 export const QUOTAS = {
-  // ── per user ─────────────────────────────────────────────────────────────
+  /**
+   * ── per user ────────────────────────────────────────────────────────────
+   *
+   * A user's allowance is **ten recordings of up to five minutes**, and nothing
+   * else. There is deliberately no per-user byte total: two limits the user can
+   * count in their head bound the same thing a megabyte figure did — ten takes
+   * at 300 s and 2.5 Mbps is ~940 MB worst case — and a byte total is the one
+   * limit somebody hits without ever having done anything unreasonable, on the
+   * take they cared about, with no way to predict it beforehand.
+   *
+   * `maxVideoBytes` stays because it is structural rather than an allowance:
+   * it decides how many part URLs a video may ever be minted (§2.6.3), and the
+   * per-video ceiling is what makes the *global* budget below enforceable.
+   */
   maxVideosPerUser: 10,
   maxVideoDurationSec: 300,
   maxVideoBytes: 150 * MIB,
-  maxTotalBytesPerUser: 600 * MIB,
   maxFoldersPerUser: 20,
   maxFolderDepth: 3,
   maxAccessGrantsPerVideo: 25,

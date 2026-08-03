@@ -30,6 +30,8 @@ const BUILDER_METHODS = [
   'onConflictDoNothing',
   'onConflictDoUpdate',
   'returning',
+  /** `SELECT ... FOR UPDATE` — the row lock every quota check takes. */
+  'for',
 ] as const;
 
 type BuilderMethod = (typeof BUILDER_METHODS)[number];
@@ -93,6 +95,13 @@ export interface FakeDatabase {
 /**
  * Builds a `Database` whose four entry points are spies. Queue results with
  * `select.mockReturnValueOnce(queryResult([...]))` in call order.
+ *
+ * `transaction` runs its callback against this same object rather than a
+ * separate one, so a spec queues results for statements inside and outside a
+ * transaction in one sequence and does not have to know which is which. What
+ * that cannot model is rollback or isolation — the two things a fake has no
+ * business claiming — and anything resting on them belongs in
+ * `storage-governor.integration.spec.ts`, against a real Postgres.
  */
 export function fakeDatabase(): FakeDatabase {
   const select = vi.fn(() => queryResult([]));
@@ -100,8 +109,11 @@ export function fakeDatabase(): FakeDatabase {
   const update = vi.fn(() => queryResult([]));
   const remove = vi.fn(() => queryResult([]));
 
+  const db: Record<string, unknown> = { select, insert, update, delete: remove };
+  db.transaction = (fn: (tx: unknown) => unknown) => fn(db);
+
   return {
-    db: { select, insert, update, delete: remove } as unknown as Database,
+    db: db as unknown as Database,
     select,
     insert,
     update,

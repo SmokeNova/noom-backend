@@ -20,19 +20,31 @@ describe('QUOTAS', () => {
     expect(QUOTAS.storageTripRatio).toBeLessThanOrEqual(1);
   });
 
-  it('lets a per-user allowance fit at least ten users inside the budget', () => {
-    const usersAtFullQuota = Math.floor(
-      QUOTAS.globalStorageBudgetBytes / QUOTAS.maxTotalBytesPerUser,
-    );
-    expect(usersAtFullQuota).toBeGreaterThanOrEqual(10);
+  /**
+   * There is no per-user byte total any more (see `QUOTAS`), so the per-user
+   * allowance is "ten takes at the bitrate we record at". That is the number
+   * the global budget has to be sized against — not `maxVideoBytes`, which is
+   * a structural ceiling nobody reaches, and which would make this arithmetic
+   * pessimistic by 60%.
+   */
+  const perUserProjectedBytes =
+    QUOTAS.maxVideosPerUser *
+    (((RECORDING.videoBitsPerSecond + RECORDING.audioBitsPerSecond) * RECORDING.maxDurationSec) /
+      8);
+
+  it('lets a per-user allowance fit several users inside the budget', () => {
+    const usersAtFullQuota = Math.floor(QUOTAS.globalStorageBudgetBytes / perUserProjectedBytes);
+    expect(usersAtFullQuota).toBeGreaterThanOrEqual(8);
   });
 
-  it('makes the per-user total reachable by the per-user video count', () => {
-    // 10 videos x 150 MB = 1500 MB, comfortably above the 600 MB total, so the
-    // total is the binding cap and the count is the secondary one. If this flips,
-    // one of the two numbers is doing nothing.
-    expect(QUOTAS.maxVideosPerUser * QUOTAS.maxVideoBytes).toBeGreaterThan(
-      QUOTAS.maxTotalBytesPerUser,
+  /**
+   * The kill switch is what stops a bill, but it stops it by refusing uploads —
+   * a state nobody wants to be in. If one user at their full allowance could
+   * trip it alone the global budget is not a budget, it is a countdown.
+   */
+  it('keeps one user at full allowance well clear of tripping the global switch', () => {
+    expect(perUserProjectedBytes).toBeLessThan(
+      QUOTAS.globalStorageBudgetBytes * QUOTAS.storageWarnRatio,
     );
   });
 

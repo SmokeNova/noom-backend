@@ -14,6 +14,7 @@ import { DRIZZLE, type Database } from '../db/database.module';
 import { userProfile, videos } from '../db/schema';
 import { StorageGovernorService } from '../governor/storage-governor.service';
 import {
+  PLAYBACK_URL_TTL_RESTRICTED_SEC,
   PLAYBACK_URL_TTL_SEC,
   STORAGE_PROVIDER,
   storageKeys,
@@ -92,12 +93,16 @@ export class VideosService {
         });
       }
 
-      if (profile.storageBytes + input.sizeBytes > QUOTAS.maxTotalBytesPerUser) {
-        throw new ForbiddenException({
-          error: 'quota_storage_exceeded',
-          message: 'This recording would put you over your storage limit.',
-        });
-      }
+      /**
+       * No per-user byte total is checked here, on purpose. Ten slots and the
+       * 300-second cap in `createVideoSchema` are the whole per-user allowance
+       * (see `QUOTAS`), and between them they bound this user's footprint at
+       * ~940 MB without asking anyone to reason in megabytes.
+       *
+       * `storageBytes` is still maintained below — it is what the sidebar
+       * reports and what the reconcile job compares the bucket against — it
+       * simply no longer refuses anything.
+       */
 
       const [row] = await tx
         .insert(videos)
@@ -170,10 +175,39 @@ export class VideosService {
     return { videos: await this.withThumbnails(page), nextCursor };
   }
 
+  /**
+   * One video, with a playback URL attached.
+   *
+   * The URL is minted here rather than at a `/playback` endpoint of its own
+   * because the owner's page needs the row and the URL together, and a second
+   * round trip to sign a string this process already has everything for would
+   * buy nothing. Sharing (Phase 4) is where the second endpoint earns its keep:
+   * a viewer with a slug and no session needs a different guard in front of it.
+   */
   async getOwned(user: SessionUser, videoId: string): Promise<VideoResponse> {
     const row = await this.requireOwned(user, videoId);
     const [response] = await this.withThumbnails([row]);
-    return response;
+    return { ...response, playbackUrl: await this.signPlayback(row) };
+  }
+
+  /**
+   * Presigned GET for the source object, or null when there is nothing to play.
+   *
+   * `ready` is the only status with a complete object behind it: a `draft` has
+   * no bytes, an `uploading` row has parts that have not been assembled, and a
+   * `failed` one has an abandoned multipart. Signing any of those hands the
+   * browser a URL that 404s from the bucket, which is a worse way to say "this
+   * isn't playable" than a null the page can render an explanation for.
+   *
+   * The TTL is the shorter of the two for a `restricted` video: the URL is a
+   * bearer token, so the more selective the audience the less time it should
+   * stay useful if it escapes (§15.1).
+   */
+  private async signPlayback(row: VideoRow): Promise<string | null> {
+    if (row.status !== 'ready') return null;
+    const ttl =
+      row.visibility === 'restricted' ? PLAYBACK_URL_TTL_RESTRICTED_SEC : PLAYBACK_URL_TTL_SEC;
+    return this.storage.signGetUrl(row.storageKey, ttl);
   }
 
   /**
