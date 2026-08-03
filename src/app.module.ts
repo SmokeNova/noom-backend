@@ -12,6 +12,7 @@ import { DatabaseModule } from './db/database.module';
 import { HealthModule } from './health/health.module';
 import { RateLimitModule } from './ratelimit/ratelimit.module';
 import { StorageModule } from './storage/storage.module';
+import { UsersModule } from './users/users.module';
 
 /**
  * Feature modules (videos, upload, sharing, comments, views, transcripts,
@@ -24,6 +25,7 @@ import { StorageModule } from './storage/storage.module';
     DatabaseModule,
     CommonModule,
     AuthModule,
+    UsersModule,
     StorageModule,
     RateLimitModule,
     HealthModule,

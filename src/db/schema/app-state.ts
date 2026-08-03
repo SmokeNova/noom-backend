@@ -18,8 +18,15 @@ import { videos } from './videos';
  * in the system. That is the point: correctness under concurrency beats
  * throughput when the write rate is a handful per day.
  */
+/**
+ * The only `app_state.id` there can be. Reads name the row they want instead of
+ * taking whichever one comes back first — the governor's `FOR UPDATE` read will
+ * carry the same predicate.
+ */
+export const APP_STATE_ID = 1;
+
 export const appState = pgTable('app_state', {
-  id: integer('id').primaryKey().default(1),
+  id: integer('id').primaryKey().default(APP_STATE_ID),
 
   /** Bytes we believe are stored — written only from verified HeadObject sizes. */
   storageBytesUsed: bigint('storage_bytes_used', { mode: 'number' }).notNull().default(0),

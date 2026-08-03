@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fakeDatabase, payloadOf, queryResult } from '../../test/fake-db';
 import type { Database } from '../db/database.module';
 import { type AuthEnv, createAuth } from './auth.config';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword } from './password';
@@ -93,6 +94,47 @@ describe('createAuth', () => {
 
     expect(options.basePath).toBe('/auth');
     expect(options.basePath).not.toBe('/api/auth');
+  });
+
+  /**
+   * §20 Phase 1: every account gets the app-owned `user_profile` row. Without
+   * it there is nowhere to record that onboarding is finished, so a returning
+   * user would be sent back through it after every sign-in.
+   */
+  describe('the user_profile creation hook', () => {
+    const newUser = { id: 'user_1', name: 'Maya Kern' } as never;
+
+    it('creates the profile row after an account is created', async () => {
+      const fake = fakeDatabase();
+      const builder = queryResult([{ userId: 'user_1' }]);
+      fake.insert.mockReturnValueOnce(builder);
+
+      const { options } = createAuth(fake.db, env);
+      await options.databaseHooks?.user?.create?.after?.(newUser);
+
+      expect(fake.insert).toHaveBeenCalledOnce();
+      expect(payloadOf(builder, 'values')).toEqual({
+        userId: 'user_1',
+        displayName: 'Maya Kern',
+      });
+    });
+
+    /**
+     * The hook runs after the `user` row is committed, so rethrowing would fail
+     * `/auth/sign-up/email` for an account that already exists — the address is
+     * taken, signing up again is a duplicate, and the user is stuck. The read
+     * path recreates a missing profile instead.
+     */
+    it('does not fail sign-up when the insert fails', async () => {
+      const fake = fakeDatabase();
+      fake.insert.mockImplementationOnce(() => {
+        throw new Error('connection terminated');
+      });
+
+      const { options } = createAuth(fake.db, env);
+
+      await expect(options.databaseHooks?.user?.create?.after?.(newUser)).resolves.toBeUndefined();
+    });
   });
 
   describe('session cookies', () => {

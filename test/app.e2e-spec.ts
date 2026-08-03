@@ -8,6 +8,7 @@ import { configureApp } from '../src/bootstrap';
 import { AUTH_INSTANCE } from '../src/auth/auth.constants';
 import { DRIZZLE, PG_POOL } from '../src/db/database.module';
 import { STORAGE_PROVIDER } from '../src/storage/storage.constants';
+import { fakeDatabase, queryResult } from './fake-db';
 import { E2E_PROXY_SECRET } from './test-env';
 
 /**
@@ -22,8 +23,38 @@ import { E2E_PROXY_SECRET } from './test-env';
  */
 const PROXY_SECRET = E2E_PROXY_SECRET;
 
+const SESSION_USER = {
+  id: 'user_1',
+  email: 'maya@example.com',
+  name: 'Maya Kern',
+  image: null,
+  emailVerified: false,
+};
+
+const PROFILE_ROW = {
+  userId: 'user_1',
+  displayName: 'Maya Kern',
+  avatarUrl: null,
+  role: 'Engineer',
+  workspaceName: "Maya's workspace",
+  defaultVisibility: 'private',
+  onboardingCompletedAt: null,
+  videoCount: 0,
+  storageBytes: 0,
+  createdAt: new Date('2026-08-02T00:00:00Z'),
+};
+
 describe('Noom API (e2e)', () => {
   let app: INestApplication;
+
+  const db = fakeDatabase();
+  const getSession = vi.fn().mockResolvedValue(null);
+
+  /** Answers `GET /me`'s two reads: the profile row, then the storage ledger. */
+  const seedMeReads = () => {
+    db.select.mockReturnValueOnce(queryResult([PROFILE_ROW]));
+    db.select.mockReturnValueOnce(queryResult([{ uploadsEnabled: true }]));
+  };
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -32,14 +63,26 @@ describe('Noom API (e2e)', () => {
       .overrideProvider(PG_POOL)
       .useValue({ end: vi.fn() })
       .overrideProvider(DRIZZLE)
-      .useValue({ execute: vi.fn().mockResolvedValue([]) })
+      .useValue({ ...db.db, execute: vi.fn().mockResolvedValue([]) })
       .overrideProvider(STORAGE_PROVIDER)
       .useValue({
         ping: vi.fn().mockResolvedValue(undefined),
         head: vi.fn().mockResolvedValue(null),
       })
       .overrideProvider(AUTH_INSTANCE)
-      .useValue({ api: { getSession: vi.fn().mockResolvedValue(null) }, handler: vi.fn() })
+      .useValue({
+        api: { getSession },
+        // Better Auth's own router, standing in for the real one: enough for the
+        // controller's `toNodeHandler` to produce a response, so the tests below
+        // exercise Nest's routing and guards rather than Better Auth's.
+        handler: vi.fn(
+          () =>
+            new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+        ),
+      })
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -141,6 +184,112 @@ describe('Noom API (e2e)', () => {
       // bypassed, and that should fail rather than be permitted (§2.4.4).
       const res = await withProxy('/').set('Origin', 'https://evil.example').expect(200);
       expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+  });
+
+  describe('GET /me', () => {
+    it('401s when there is no session', async () => {
+      getSession.mockResolvedValueOnce(null);
+
+      const res = await withProxy('/me').expect(401);
+      expect(res.body).toMatchObject({ statusCode: 401, error: 'unauthorized' });
+    });
+
+    it('answers with the user, the onboarding state and the quota budget', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      seedMeReads();
+
+      const res = await withProxy('/me').expect(200);
+
+      expect(res.body).toMatchObject({
+        user: { id: 'user_1', email: 'maya@example.com' },
+        profile: { displayName: 'Maya Kern', defaultVisibility: 'private' },
+        onboarding: { completed: false, completedAt: null },
+        usage: { videoCount: 0, maxVideos: 10 },
+        uploadsEnabled: true,
+      });
+    });
+
+    /**
+     * The session cookie is host-only on the *web* origin and reaches this
+     * process only because the proxy forwards it, so `/me` must stay behind the
+     * proxy guard like every other route (§2.4.4).
+     */
+    it('is not reachable around the proxy', async () => {
+      await request(server()).get('/me').expect(403);
+    });
+  });
+
+  describe('POST /me/onboarding', () => {
+    it('rejects a body with unknown keys', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+
+      const res = await request(server())
+        .post('/me/onboarding')
+        .set('x-proxy-secret', PROXY_SECRET)
+        .send({ displayName: 'Maya Kern', admin: true })
+        .expect(400);
+
+      expect(res.body).toMatchObject({ statusCode: 400 });
+    });
+
+    /**
+     * `restricted` means "only the addresses on this video's access list", so a
+     * brand-new video defaulting to it would be one nobody can open.
+     */
+    it('rejects restricted as a default visibility', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+
+      await request(server())
+        .post('/me/onboarding')
+        .set('x-proxy-secret', PROXY_SECRET)
+        .send({ displayName: 'Maya Kern', defaultVisibility: 'restricted' })
+        .expect(400);
+    });
+
+    it('401s when there is no session', async () => {
+      getSession.mockResolvedValueOnce(null);
+
+      await request(server())
+        .post('/me/onboarding')
+        .set('x-proxy-secret', PROXY_SECRET)
+        .send({ displayName: 'Maya Kern' })
+        .expect(401);
+    });
+  });
+
+  /**
+   * §14.2 puts auth writes at 10 per 10 minutes per IP. The limit lives on a
+   * `@Post` handler declared above the `@All` catch-all, which is a routing
+   * subtlety worth a test: swap the two and auth keeps working while the limit
+   * silently stops applying.
+   */
+  describe('auth rate limiting', () => {
+    const signIn = () =>
+      request(server())
+        .post('/auth/sign-in/email')
+        .set('x-proxy-secret', PROXY_SECRET)
+        .set('x-real-ip', '203.0.113.10')
+        .send({ email: 'maya@example.com', password: 'a-long-enough-password' });
+
+    it('limits writes to 10 per IP and then answers 429', async () => {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        await signIn().expect(200);
+      }
+
+      const res = await signIn().expect(429);
+      expect(res.body).toMatchObject({ error: 'rate_limited' });
+      expect(res.headers['retry-after']).toBeDefined();
+    });
+
+    it('leaves reads unlimited — session lookups do no hashing', async () => {
+      const res = await request(server())
+        .get('/auth/get-session')
+        .set('x-proxy-secret', PROXY_SECRET)
+        .set('x-real-ip', '203.0.113.10')
+        .expect(200);
+
+      expect(res.headers['x-ratelimit-limit']).toBeUndefined();
     });
   });
 

@@ -1,10 +1,14 @@
+import { Logger } from '@nestjs/common';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import type { Env } from '../config/env.schema';
 import type { Database } from '../db/database.module';
 import * as schema from '../db/schema';
+import { ensureUserProfile } from '../users/user-profile.repository';
 import { AUTH_BASE_PATH } from './auth.constants';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword, verifyPassword } from './password';
+
+const logger = new Logger('AuthDatabaseHooks');
 
 export type Auth = ReturnType<typeof createAuth>;
 
@@ -127,6 +131,38 @@ export function createAuth(db: Database, env: AuthEnv) {
     session: {
       expiresIn: 60 * 60 * 24 * 30, // 30 days
       updateAge: 60 * 60 * 24, // refresh at most once a day
+    },
+
+    databaseHooks: {
+      user: {
+        create: {
+          /**
+           * Every user gets a `user_profile` row (§5.2, §20 Phase 1). It holds
+           * the app-owned columns — display name, onboarding state, the
+           * denormalized quota counters — which are kept out of Better Auth's
+           * `user` table so an upgrade cannot collide with them.
+           *
+           * Failures are logged and swallowed rather than rethrown, which is
+           * the opposite of this codebase's usual instinct and is deliberate.
+           * The hook runs *after* the `user` row is committed, so throwing
+           * would return an error from `/auth/sign-up/email` for an account
+           * that now exists: the address is taken, signing up again fails as a
+           * duplicate, and the user is stuck. The read path recreates a missing
+           * profile on first use (`loadUserProfile`), so the recoverable
+           * outcome is the one worth choosing here.
+           */
+          after: async (created) => {
+            try {
+              await ensureUserProfile(db, created.id, created.name);
+            } catch (error) {
+              logger.error(
+                `Failed to create user_profile for ${created.id}; the read path will retry`,
+                error instanceof Error ? error.stack : String(error),
+              );
+            }
+          },
+        },
+      },
     },
 
     /**
