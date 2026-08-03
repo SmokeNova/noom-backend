@@ -32,6 +32,18 @@ export function generateSlug(): string {
   return randomId(SLUG_LENGTH);
 }
 
+/**
+ * A video's primary key, generated here rather than by the column default.
+ *
+ * The object key is `videos/{id}/source.{ext}` (§8.1), so the id has to exist
+ * before the row does — otherwise the insert would have to be followed by an
+ * update to write the key, and a crash between the two would leave a row whose
+ * bytes have nowhere to go.
+ */
+export function generateVideoId(): string {
+  return randomUUID();
+}
+
 /** Stable anonymous viewer id, stored in an httpOnly cookie (§11.1). */
 export function generateAnonId(): string {
   return randomUUID();

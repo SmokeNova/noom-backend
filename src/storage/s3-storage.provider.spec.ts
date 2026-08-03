@@ -9,6 +9,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { S3StorageProvider, type S3StorageOptions } from './s3-storage.provider';
+import { PART_SIZE } from './storage.constants';
 
 // Presigning would otherwise hit the credential chain and produce unstable URLs.
 // The fake echoes the command name and part number so tests can assert on both.
@@ -16,10 +17,17 @@ vi.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: vi.fn(
     (
       _client: unknown,
-      command: { constructor: { name: string }; input: { PartNumber?: number } },
+      command: {
+        constructor: { name: string };
+        input: { PartNumber?: number; ContentLength?: number };
+      },
+      options?: { signableHeaders?: Set<string> },
     ) =>
       Promise.resolve(
-        `https://signed.test/${command.constructor.name}?part=${command.input.PartNumber ?? 0}`,
+        `https://signed.test/${command.constructor.name}` +
+          `?part=${command.input.PartNumber ?? 0}` +
+          `&len=${command.input.ContentLength ?? ''}` +
+          `&signed=${[...(options?.signableHeaders ?? [])].join('+')}`,
       ),
   ),
 }));
@@ -134,7 +142,11 @@ describe('S3StorageProvider', () => {
   describe('signPartUrls', () => {
     it('mints exactly one url per requested part number', async () => {
       const { provider } = build(() => Promise.resolve({}));
-      const urls = await provider.signPartUrls('k', 'upload-1', [1, 2, 3]);
+      const urls = await provider.signPartUrls('k', 'upload-1', [
+        { partNumber: 1, contentLength: PART_SIZE },
+        { partNumber: 2, contentLength: PART_SIZE },
+        { partNumber: 3, contentLength: 1024 },
+      ]);
 
       expect(urls).toHaveLength(3);
       expect(urls.map((u) => u.partNumber)).toEqual([1, 2, 3]);
@@ -144,6 +156,26 @@ describe('S3StorageProvider', () => {
     it('mints nothing for an empty request', async () => {
       const { provider } = build(() => Promise.resolve({}));
       await expect(provider.signPartUrls('k', 'upload-1', [])).resolves.toEqual([]);
+    });
+
+    /**
+     * The §2.6.3 spike, pinned as a test. Verified against live Backblaze B2 on
+     * 2026-08-03: with `content-length` in the signature, a body of any other
+     * size is refused with `403 SignatureDoesNotMatch` — which is what makes the
+     * per-video ceiling exact rather than exact-plus-one-part.
+     *
+     * Dropping either the `ContentLength` input or the `signableHeaders` entry
+     * silently reverts that guarantee: the URL still works, it just accepts a
+     * body of any length again. Hence asserting both.
+     */
+    it('signs the exact part length into the url', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      const [part] = await provider.signPartUrls('k', 'upload-1', [
+        { partNumber: 1, contentLength: 12_345 },
+      ]);
+
+      expect(part.url).toContain('len=12345');
+      expect(part.url).toContain('signed=content-length');
     });
   });
 

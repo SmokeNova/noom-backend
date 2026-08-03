@@ -14,9 +14,11 @@ import type { Database } from '../src/db/database.module';
  * happens when a row is missing — with `payloadOf` for the one case where the
  * written value is the point.
  *
- * Real Postgres arrives with Testcontainers in Phase 2, where the thing worth
- * testing (concurrent admission against one budget) genuinely needs a database
- * (§21).
+ * The thing that genuinely needs a database — concurrent admission against one
+ * budget — is tested against a real Postgres in
+ * `src/governor/storage-governor.integration.spec.ts`. Not Testcontainers, as
+ * §21 assumed: that needs a Docker daemon, which neither this machine nor the
+ * free CI has, so it points at `TEST_DATABASE_URL` and skips without it.
  */
 const BUILDER_METHODS = [
   'from',

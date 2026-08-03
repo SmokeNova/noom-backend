@@ -49,9 +49,11 @@ export const videos = pgTable(
     durationMs: integer('duration_ms').notNull().default(0),
     width: integer('width'),
     height: integer('height'),
-    recordingMode: varchar('recording_mode', { length: 20 }), // screen|window|tab|camera
+    recordingMode: varchar('recording_mode', { length: 20 }), // screen|window|tab
     hasAudio: boolean('has_audio').notNull().default(true),
-    hasCamera: boolean('has_camera').notNull().default(false),
+    // `has_camera` was dropped in migration 0003. Recording is screen-only as of
+    // 2026-08-02 (§6 preamble), so the column could only ever have held `false`,
+    // and a column nothing can set is a question every future reader has to ask.
 
     // ── AI (§12) ───────────────────────────────────────────────────────────
     transcriptStatus: transcriptStatus('transcript_status').notNull().default('none'),

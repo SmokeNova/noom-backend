@@ -9,15 +9,20 @@ import { ProxyGuard } from './common/guards/proxy.guard';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { ConfigModule } from './config/config.module';
 import { DatabaseModule } from './db/database.module';
+import { GovernorModule } from './governor/governor.module';
 import { HealthModule } from './health/health.module';
+import { JobsModule } from './jobs/jobs.module';
 import { RateLimitModule } from './ratelimit/ratelimit.module';
 import { StorageModule } from './storage/storage.module';
+import { SystemModule } from './system/system.module';
+import { UploadModule } from './upload/upload.module';
 import { UsersModule } from './users/users.module';
+import { VideosModule } from './videos/videos.module';
 
 /**
- * Feature modules (videos, upload, sharing, comments, views, transcripts,
- * folders, cron) land alongside these as each phase in §20 is built. Everything
- * below is the infrastructure they will all depend on.
+ * The remaining feature modules (sharing, comments, views, transcripts, folders)
+ * land alongside these as each phase in §20 is built. Everything above them is
+ * the infrastructure they all depend on.
  */
 @Module({
   imports: [
@@ -27,6 +32,11 @@ import { UsersModule } from './users/users.module';
     AuthModule,
     UsersModule,
     StorageModule,
+    GovernorModule,
+    VideosModule,
+    UploadModule,
+    SystemModule,
+    JobsModule,
     RateLimitModule,
     HealthModule,
   ],

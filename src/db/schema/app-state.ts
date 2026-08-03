@@ -3,6 +3,7 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgTable,
   timestamp,
   uuid,
@@ -58,6 +59,18 @@ export const uploadReservations = pgTable(
       .references(() => videos.id, { onDelete: 'cascade' }),
     bytes: bigint('bytes', { mode: 'number' }).notNull(), // declared size at upload/init
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    /**
+     * `{ "<partNumber>": timesMinted }` — the per-part mint budget from §2.6.4
+     * step 3. Every presigned part URL is another 15-minute window in which
+     * 8 MiB can be pushed at that part number, so re-minting has to be bounded
+     * at `QUOTAS.maxPartUrlMints`.
+     *
+     * It lives here rather than in a `Map` in the process for two reasons: the
+     * reservation row is *exactly* the upload's lifetime, so the counts are
+     * cleaned up by the same delete that releases the bytes; and a restart must
+     * not hand a client a fresh budget.
+     */
+    partMints: jsonb('part_mints').$type<Record<string, number>>().notNull().default({}),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('upload_reservations_expires_idx').on(t.expiresAt)],
