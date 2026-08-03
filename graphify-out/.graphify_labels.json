@@ -1,8 +1,8 @@
 {
   "0": "app.module.ts",
-  "1": "AuthController",
+  "1": ".handleWrite",
   "2": "auth.config.ts",
-  "3": "StorageProvider",
+  "3": "S3StorageProvider",
   "4": "videos.ts",
   "5": "dependencies",
   "6": "scripts",
@@ -15,7 +15,7 @@
   "13": "devDependencies",
   "14": "nest-cli.json",
   "15": "ids.ts",
-  "16": "DatabaseModule",
+  "16": "Inject",
   "17": "post-commit",
   "18": "setup-bucket.ts",
   "19": "Noom API",
@@ -59,5 +59,6 @@
   "57": "tsconfig.scripts.json",
   "58": "Res",
   "59": "UsersService",
-  "60": "storage.constants.ts"
+  "60": "StorageProvider",
+  "61": "DatabaseModule"
 }
