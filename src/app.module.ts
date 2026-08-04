@@ -3,6 +3,7 @@ import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { AppController } from './app.controller';
 import { AuthModule } from './auth/auth.module';
+import { CommentsModule } from './comments/comments.module';
 import { CommonModule } from './common/common.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { ProxyGuard } from './common/guards/proxy.guard';
@@ -13,16 +14,18 @@ import { GovernorModule } from './governor/governor.module';
 import { HealthModule } from './health/health.module';
 import { JobsModule } from './jobs/jobs.module';
 import { RateLimitModule } from './ratelimit/ratelimit.module';
+import { SharingModule } from './sharing/sharing.module';
 import { StorageModule } from './storage/storage.module';
 import { SystemModule } from './system/system.module';
 import { UploadModule } from './upload/upload.module';
 import { UsersModule } from './users/users.module';
 import { VideosModule } from './videos/videos.module';
+import { ViewsModule } from './views/views.module';
 
 /**
- * The remaining feature modules (sharing, comments, views, transcripts, folders)
- * land alongside these as each phase in §20 is built. Everything above them is
- * the infrastructure they all depend on.
+ * The remaining feature modules (transcripts, folders) land alongside these as
+ * each phase in §20 is built. Everything above them is the infrastructure they
+ * all depend on.
  */
 @Module({
   imports: [
@@ -35,6 +38,9 @@ import { VideosModule } from './videos/videos.module';
     GovernorModule,
     VideosModule,
     UploadModule,
+    SharingModule,
+    CommentsModule,
+    ViewsModule,
     SystemModule,
     JobsModule,
     RateLimitModule,

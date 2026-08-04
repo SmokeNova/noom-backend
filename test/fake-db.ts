@@ -24,7 +24,11 @@ const BUILDER_METHODS = [
   'from',
   'where',
   'limit',
+  'offset',
   'orderBy',
+  'groupBy',
+  'innerJoin',
+  'leftJoin',
   'values',
   'set',
   'onConflictDoNothing',
@@ -82,6 +86,18 @@ export function payloadOf<T = Record<string, unknown>>(
 ): T | undefined {
   const calls = (builder as Record<symbol, BuilderCalls | undefined>)[CALLS];
   return calls?.[method]?.[0]?.[0] as T | undefined;
+}
+
+/**
+ * Whether a chain used a given builder method at all.
+ *
+ * For the handful of methods whose *presence* is the behaviour rather than
+ * their arguments — `onConflictDoNothing`, which is what makes a second
+ * identical write a no-op instead of a duplicate-key error.
+ */
+export function calledBuilderMethod(builder: unknown, method: BuilderMethod): boolean {
+  const calls = (builder as Record<symbol, BuilderCalls | undefined>)[CALLS];
+  return (calls?.[method]?.length ?? 0) > 0;
 }
 
 export interface FakeDatabase {

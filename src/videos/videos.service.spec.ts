@@ -1,74 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeDatabase, queryResult } from '../../test/fake-db';
+import { profileRow, TEST_USER, TEST_VIDEO_ID, videoRow } from '../../test/fixtures';
 import { QUOTAS } from '../common/constants/quotas';
 import {
   PLAYBACK_URL_TTL_RESTRICTED_SEC,
   PLAYBACK_URL_TTL_SEC,
 } from '../storage/storage.constants';
 import { VideosService } from './videos.service';
-import type { VideoRow } from './video.response';
-
-const USER = {
-  id: 'user_1',
-  email: 'maya@example.com',
-  name: 'Maya',
-  image: null,
-  emailVerified: false,
-};
-
-const VIDEO_ID = '7a3f2c8e-0000-4000-8000-000000000001';
-
-function videoRow(over: Partial<VideoRow> = {}): VideoRow {
-  return {
-    id: VIDEO_ID,
-    slug: 'slug0000000000000000aa',
-    ownerId: USER.id,
-    folderId: null,
-    title: 'Untitled recording',
-    description: null,
-    status: 'ready',
-    visibility: 'link',
-    passwordHash: null,
-    allowComments: true,
-    allowDownload: false,
-    expiresAt: null,
-    storageKey: `videos/${VIDEO_ID}/source.mp4`,
-    thumbnailKey: `thumbs/${VIDEO_ID}.jpg`,
-    uploadId: null,
-    mimeType: 'video/mp4',
-    sizeBytes: 20 * 1024 * 1024,
-    durationMs: 60_000,
-    width: 1920,
-    height: 1080,
-    recordingMode: 'screen',
-    hasAudio: true,
-    transcriptStatus: 'none',
-    summary: null,
-    aiTitleSuggested: null,
-    viewCount: 0,
-    uniqueViewCount: 0,
-    commentCount: 0,
-    createdAt: new Date('2026-08-03T00:00:00Z'),
-    updatedAt: new Date('2026-08-03T00:00:00Z'),
-    deletedAt: null,
-    ...over,
-  };
-}
-
-function profileRow(over: Record<string, unknown> = {}) {
-  return {
-    userId: USER.id,
-    displayName: 'Maya',
-    avatarUrl: null,
-    role: null,
-    workspaceName: null,
-    defaultVisibility: 'link' as const,
-    onboardingCompletedAt: new Date('2026-08-01T00:00:00Z'),
-    videoCount: 0,
-    storageBytes: 0,
-    ...over,
-  };
-}
 
 function build() {
   const db = fakeDatabase();
@@ -94,11 +32,11 @@ describe('VideosService.getOwned', () => {
     const { service, db, storage } = build();
     db.select.mockReturnValueOnce(queryResult([videoRow()]));
 
-    const video = await service.getOwned(USER, VIDEO_ID);
+    const video = await service.getOwned(TEST_USER, TEST_VIDEO_ID);
 
-    expect(video.playbackUrl).toBe(`https://signed/videos/${VIDEO_ID}/source.mp4`);
+    expect(video.playbackUrl).toBe(`https://signed/videos/${TEST_VIDEO_ID}/source.mp4`);
     expect(storage.signGetUrl).toHaveBeenCalledWith(
-      `videos/${VIDEO_ID}/source.mp4`,
+      `videos/${TEST_VIDEO_ID}/source.mp4`,
       PLAYBACK_URL_TTL_SEC,
     );
   });
@@ -114,7 +52,7 @@ describe('VideosService.getOwned', () => {
       const { service, db, storage } = build();
       db.select.mockReturnValueOnce(queryResult([videoRow({ status, thumbnailKey: null })]));
 
-      const video = await service.getOwned(USER, VIDEO_ID);
+      const video = await service.getOwned(TEST_USER, TEST_VIDEO_ID);
 
       expect(video.playbackUrl).toBeNull();
       expect(storage.signGetUrl).not.toHaveBeenCalled();
@@ -126,10 +64,10 @@ describe('VideosService.getOwned', () => {
     const { service, db, storage } = build();
     db.select.mockReturnValueOnce(queryResult([videoRow({ visibility: 'restricted' })]));
 
-    await service.getOwned(USER, VIDEO_ID);
+    await service.getOwned(TEST_USER, TEST_VIDEO_ID);
 
     expect(storage.signGetUrl).toHaveBeenCalledWith(
-      `videos/${VIDEO_ID}/source.mp4`,
+      `videos/${TEST_VIDEO_ID}/source.mp4`,
       PLAYBACK_URL_TTL_RESTRICTED_SEC,
     );
   });
@@ -138,7 +76,7 @@ describe('VideosService.getOwned', () => {
     const { service, db } = build();
     db.select.mockReturnValueOnce(queryResult([]));
 
-    await expect(service.getOwned(USER, VIDEO_ID)).rejects.toMatchObject({ status: 404 });
+    await expect(service.getOwned(TEST_USER, TEST_VIDEO_ID)).rejects.toMatchObject({ status: 404 });
   });
 });
 
@@ -151,7 +89,7 @@ describe('VideosService.list', () => {
     const { service, db, storage } = build();
     db.select.mockReturnValueOnce(queryResult([videoRow(), videoRow({ id: 'video-2' })]));
 
-    const page = await service.list(USER, { filter: 'all', limit: 50 } as never);
+    const page = await service.list(TEST_USER, { filter: 'all', limit: 50 } as never);
 
     expect(page.videos.map((v) => v.playbackUrl)).toEqual([null, null]);
     expect(storage.signGetUrl).toHaveBeenCalledTimes(2);
@@ -177,7 +115,7 @@ describe('VideosService.createDraft', () => {
       queryResult([profileRow({ videoCount: QUOTAS.maxVideosPerUser })]),
     );
 
-    await expect(service.createDraft(USER, input as never)).rejects.toMatchObject({
+    await expect(service.createDraft(TEST_USER, input as never)).rejects.toMatchObject({
       status: 403,
       response: { error: 'quota_videos_exceeded' },
     });
@@ -197,7 +135,7 @@ describe('VideosService.createDraft', () => {
     );
     db.insert.mockReturnValueOnce(queryResult([videoRow({ status: 'draft' })]));
 
-    const video = await service.createDraft(USER, input);
+    const video = await service.createDraft(TEST_USER, input);
 
     expect(video.status).toBe('draft');
     // And the slot is taken the moment the draft exists — ten drafts opened at
@@ -209,7 +147,7 @@ describe('VideosService.createDraft', () => {
     const { service } = build();
 
     await expect(
-      service.createDraft(USER, { ...input, mimeType: 'video/quicktime' }),
+      service.createDraft(TEST_USER, { ...input, mimeType: 'video/quicktime' }),
     ).rejects.toMatchObject({ status: 415, response: { error: 'unsupported_container' } });
   });
 });

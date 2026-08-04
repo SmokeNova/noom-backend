@@ -29,6 +29,13 @@
       "when": 1785760082801,
       "tag": "0003_upload_part_mints_and_drop_has_camera",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1785843653476,
+      "tag": "0004_invite_tokens_and_password_version",
+      "breakpoints": true
     }
   ]
 }

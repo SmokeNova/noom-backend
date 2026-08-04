@@ -1,59 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEST_USER, videoRow } from '../../test/fixtures';
 import { QUOTAS } from '../common/constants/quotas';
 import { PART_SIZE, partCountFor } from '../storage/storage.constants';
 import type { VideoRow } from '../videos/video.response';
 import { UploadService } from './upload.service';
 
-const USER = {
-  id: 'user_1',
-  email: 'maya@example.com',
-  name: 'Maya',
-  image: null,
-  emailVerified: false,
-};
-
 const MIB = 1024 * 1024;
 /** Two full parts and a short one — the shape almost every real recording has. */
 const SIZE = PART_SIZE * 2 + 1234;
 
-function videoRow(over: Partial<VideoRow> = {}): VideoRow {
-  return {
-    id: '7a3f2c8e-0000-4000-8000-000000000001',
-    slug: 'slug0000000000000000aa',
-    ownerId: USER.id,
-    folderId: null,
-    title: 'Untitled recording',
-    description: null,
+/**
+ * An upload in flight, over the shared fixture: multipart open, no poster yet,
+ * and a size that is two full parts plus a short one.
+ */
+function uploadingRow(over: Partial<VideoRow> = {}): VideoRow {
+  return videoRow({
     status: 'uploading',
-    visibility: 'link',
-    passwordHash: null,
-    allowComments: true,
-    allowDownload: false,
-    expiresAt: null,
-    storageKey: 'videos/7a3f2c8e-0000-4000-8000-000000000001/source.mp4',
     thumbnailKey: null,
     uploadId: 'upload-1',
-    mimeType: 'video/mp4',
     sizeBytes: SIZE,
-    durationMs: 60_000,
-    width: 1920,
-    height: 1080,
-    recordingMode: 'screen',
-    hasAudio: true,
-    transcriptStatus: 'none',
-    summary: null,
-    aiTitleSuggested: null,
-    viewCount: 0,
-    uniqueViewCount: 0,
-    commentCount: 0,
-    createdAt: new Date('2026-08-03T00:00:00Z'),
-    updatedAt: new Date('2026-08-03T00:00:00Z'),
-    deletedAt: null,
     ...over,
-  };
+  });
 }
 
-function build(row: VideoRow = videoRow()) {
+function build(row: VideoRow = uploadingRow()) {
   const storage = {
     createMultipart: vi.fn().mockResolvedValue({ uploadId: 'upload-1' }),
     signPartUrls: vi.fn((_k: string, _u: string, parts: { partNumber: number }[]) =>
@@ -104,7 +74,7 @@ describe('UploadService.init', () => {
     // Order is the whole point (§2.6.4): reserving first can leave bytes held
     // for an upload that never happened, which an hour reclaims. Opening first
     // can leave billed parts in the bucket that no reservation covers.
-    const { service, storage, governor } = build(videoRow({ uploadId: null, status: 'draft' }));
+    const { service, storage, governor } = build(uploadingRow({ uploadId: null, status: 'draft' }));
     const order: string[] = [];
     governor.admit.mockImplementation(() => {
       order.push('admit');
@@ -115,15 +85,15 @@ describe('UploadService.init', () => {
       return Promise.resolve({ uploadId: 'upload-1' });
     });
 
-    await service.init(USER, 'video-1');
+    await service.init(TEST_USER, 'video-1');
 
     expect(order).toEqual(['admit', 'createMultipart']);
   });
 
   it('reuses the open upload when init is retried', async () => {
-    const { service, storage, governor } = build(videoRow({ uploadId: 'upload-1' }));
+    const { service, storage, governor } = build(uploadingRow({ uploadId: 'upload-1' }));
 
-    const result = await service.init(USER, 'video-1');
+    const result = await service.init(TEST_USER, 'video-1');
 
     expect(governor.admit).toHaveBeenCalledOnce();
     // A second CreateMultipartUpload would orphan the first, leaving its parts
@@ -137,9 +107,11 @@ describe('UploadService.init', () => {
   });
 
   it('refuses to re-open an upload for a video that is already ready', async () => {
-    const { service, governor } = build(videoRow({ status: 'ready', uploadId: null }));
+    const { service, governor } = build(uploadingRow({ status: 'ready', uploadId: null }));
 
-    await expect(service.init(USER as never, 'video-1')).rejects.toMatchObject({ status: 409 });
+    await expect(service.init(TEST_USER as never, 'video-1')).rejects.toMatchObject({
+      status: 409,
+    });
     expect(governor.admit).not.toHaveBeenCalled();
   });
 });
@@ -148,7 +120,7 @@ describe('UploadService.partUrls', () => {
   it('signs each part to its exact length, with the last part short', async () => {
     const { service } = build();
 
-    const urls = await service.partUrls(USER, 'video-1', { partNumbers: [1, 2, 3] });
+    const urls = await service.partUrls(TEST_USER, 'video-1', { partNumbers: [1, 2, 3] });
 
     expect(urls.map((u) => u.contentLength)).toEqual([PART_SIZE, PART_SIZE, 1234]);
   });
@@ -161,7 +133,7 @@ describe('UploadService.partUrls', () => {
     const { service, governor } = build();
 
     await expect(
-      service.partUrls(USER as never, 'video-1', { partNumbers: [3, 4] }),
+      service.partUrls(TEST_USER as never, 'video-1', { partNumbers: [3, 4] }),
     ).rejects.toMatchObject({ status: 400, response: { error: 'part_out_of_range' } });
 
     // And refuses before spending a mint from the per-part budget.
@@ -169,10 +141,10 @@ describe('UploadService.partUrls', () => {
   });
 
   it('will not mint until an upload has been opened', async () => {
-    const { service } = build(videoRow({ uploadId: null, status: 'draft' }));
+    const { service } = build(uploadingRow({ uploadId: null, status: 'draft' }));
 
     await expect(
-      service.partUrls(USER as never, 'video-1', { partNumbers: [1] }),
+      service.partUrls(TEST_USER as never, 'video-1', { partNumbers: [1] }),
     ).rejects.toMatchObject({ status: 409, response: { error: 'upload_not_started' } });
   });
 
@@ -188,16 +160,16 @@ describe('UploadService.partUrls', () => {
     storage.signPartUrls.mockResolvedValue([{ partNumber: 99, url: 'https://signed/99' }]);
 
     await expect(
-      service.partUrls(USER as never, 'video-1', { partNumbers: [1] }),
+      service.partUrls(TEST_USER as never, 'video-1', { partNumbers: [1] }),
     ).rejects.toMatchObject({ status: 500, response: { error: 'part_url_mismatch' } });
   });
 
   it('caps a 150 MB video at 19 parts, so the ceiling is 19 x 8 MiB', async () => {
-    const { service } = build(videoRow({ sizeBytes: QUOTAS.maxVideoBytes }));
+    const { service } = build(uploadingRow({ sizeBytes: QUOTAS.maxVideoBytes }));
     const partCount = partCountFor(QUOTAS.maxVideoBytes);
 
     await expect(
-      service.partUrls(USER as never, 'video-1', { partNumbers: [partCount + 1] }),
+      service.partUrls(TEST_USER as never, 'video-1', { partNumbers: [partCount + 1] }),
     ).rejects.toMatchObject({ status: 400 });
   });
 });
@@ -213,7 +185,7 @@ describe('UploadService.complete', () => {
     const { service, storage, governor } = build();
     storage.head.mockResolvedValue({ sizeBytes: 5 * MIB });
 
-    await service.complete(USER, 'video-1', { parts: allParts, hasThumbnail: false });
+    await service.complete(TEST_USER, 'video-1', { parts: allParts, hasThumbnail: false });
 
     // The declaration was ~16 MiB. What the bucket reports is what counts.
     expect(governor.commit).toHaveBeenCalledWith('video-1', 5 * MIB);
@@ -223,7 +195,7 @@ describe('UploadService.complete', () => {
     const { service, storage } = build();
 
     await expect(
-      service.complete(USER as never, 'video-1', {
+      service.complete(TEST_USER as never, 'video-1', {
         parts: [allParts[0], allParts[2]],
         hasThumbnail: false,
       }),
@@ -236,7 +208,7 @@ describe('UploadService.complete', () => {
     const { service } = build();
 
     await expect(
-      service.complete(USER as never, 'video-1', {
+      service.complete(TEST_USER as never, 'video-1', {
         parts: [...allParts, allParts[0]],
         hasThumbnail: false,
       }),
@@ -248,7 +220,7 @@ describe('UploadService.complete', () => {
     storage.head.mockResolvedValue(null);
 
     await expect(
-      service.complete(USER as never, 'video-1', { parts: allParts, hasThumbnail: false }),
+      service.complete(TEST_USER as never, 'video-1', { parts: allParts, hasThumbnail: false }),
     ).rejects.toMatchObject({ status: 500 });
 
     // Nothing safe can be concluded about the bytes, so the reservation stays
@@ -267,10 +239,10 @@ describe('UploadService.complete', () => {
     storage.head.mockResolvedValue({ sizeBytes: QUOTAS.maxVideoBytes + 1 });
 
     await expect(
-      service.complete(USER as never, 'video-1', { parts: allParts, hasThumbnail: false }),
+      service.complete(TEST_USER as never, 'video-1', { parts: allParts, hasThumbnail: false }),
     ).rejects.toMatchObject({ status: 413, response: { error: 'video_too_large' } });
 
-    expect(storage.delete).toHaveBeenCalledWith(videoRow().storageKey);
+    expect(storage.delete).toHaveBeenCalledWith(uploadingRow().storageKey);
     expect(videosService.softDelete).toHaveBeenCalled();
   });
 
@@ -281,7 +253,7 @@ describe('UploadService.complete', () => {
       Promise.resolve(key.startsWith('thumbs/') ? null : { sizeBytes: SIZE }),
     );
 
-    const result = await service.complete(USER, 'video-1', {
+    const result = await service.complete(TEST_USER, 'video-1', {
       parts: allParts,
       hasThumbnail: true,
     });
@@ -294,17 +266,19 @@ describe('UploadService.abort', () => {
   it('hands the whole draft back rather than leaving a half-uploaded row', async () => {
     const { service, videosService } = build();
 
-    await service.abort(USER, 'video-1');
+    await service.abort(TEST_USER, 'video-1');
 
     // Delegated, not repeated: two places decrementing the same counters is how
     // quota accounting drifts.
-    expect(videosService.softDelete).toHaveBeenCalledWith(USER, 'video-1');
+    expect(videosService.softDelete).toHaveBeenCalledWith(TEST_USER, 'video-1');
   });
 
   it('refuses to abort an upload that already finished', async () => {
-    const { service, videosService } = build(videoRow({ status: 'ready', uploadId: null }));
+    const { service, videosService } = build(uploadingRow({ status: 'ready', uploadId: null }));
 
-    await expect(service.abort(USER as never, 'video-1')).rejects.toMatchObject({ status: 409 });
+    await expect(service.abort(TEST_USER as never, 'video-1')).rejects.toMatchObject({
+      status: 409,
+    });
     expect(videosService.softDelete).not.toHaveBeenCalled();
   });
 });

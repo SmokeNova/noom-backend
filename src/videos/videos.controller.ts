@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -18,6 +19,7 @@ import { RateLimit } from '../ratelimit/ratelimit.decorator';
 import { RateLimitGuard } from '../ratelimit/ratelimit.guard';
 import { CreateVideoDto } from './dto/create-video.dto';
 import { ListVideosDto } from './dto/list-videos.dto';
+import { UpdateVideoDto } from './dto/update-video.dto';
 import { VideosService, type VideoListPage } from './videos.service';
 import type { VideoResponse } from './video.response';
 
@@ -59,6 +61,25 @@ export class VideosController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<VideoResponse> {
     return this.videos.getOwned(user, id);
+  }
+
+  /**
+   * Title, description and the whole sharing model (§9.1) — visibility, the
+   * password, the expiry, and the two allow flags.
+   *
+   * Rate limited because setting a password is an Argon2id hash on a 0.1 CPU
+   * instance, and 19 MiB per call is not something an unbounded loop should be
+   * able to ask for (§14.2's reasoning for the sign-in limit, applied to the
+   * other route that hashes).
+   */
+  @Patch(':id')
+  @RateLimit({ limit: 60, windowSec: 3600, scope: 'user' })
+  update(
+    @CurrentUser() user: SessionUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateVideoDto,
+  ): Promise<VideoResponse> {
+    return this.videos.update(user, id, body);
   }
 
   @Delete(':id')

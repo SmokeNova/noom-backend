@@ -44,6 +44,18 @@ export function generateVideoId(): string {
   return randomUUID();
 }
 
+/**
+ * A per-recipient invite token (§9.3, as amended).
+ *
+ * The same length and alphabet as a slug, and for the same reason: this **is**
+ * the credential for a `restricted` video, so it has to be unguessable on its
+ * own. It replaces resolving a grant against an email address, which stopped
+ * being sound the day email verification was switched off.
+ */
+export function generateInviteToken(): string {
+  return randomId(SLUG_LENGTH);
+}
+
 /** Stable anonymous viewer id, stored in an httpOnly cookie (§11.1). */
 export function generateAnonId(): string {
   return randomUUID();
