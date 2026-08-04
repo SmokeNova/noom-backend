@@ -14,9 +14,11 @@ import type { Database } from '../src/db/database.module';
  * happens when a row is missing — with `payloadOf` for the one case where the
  * written value is the point.
  *
- * Real Postgres arrives with Testcontainers in Phase 2, where the thing worth
- * testing (concurrent admission against one budget) genuinely needs a database
- * (§21).
+ * The thing that genuinely needs a database — concurrent admission against one
+ * budget — is tested against a real Postgres in
+ * `src/governor/storage-governor.integration.spec.ts`. Not Testcontainers, as
+ * §21 assumed: that needs a Docker daemon, which neither this machine nor the
+ * free CI has, so it points at `TEST_DATABASE_URL` and skips without it.
  */
 const BUILDER_METHODS = [
   'from',
@@ -28,6 +30,8 @@ const BUILDER_METHODS = [
   'onConflictDoNothing',
   'onConflictDoUpdate',
   'returning',
+  /** `SELECT ... FOR UPDATE` — the row lock every quota check takes. */
+  'for',
 ] as const;
 
 type BuilderMethod = (typeof BUILDER_METHODS)[number];
@@ -91,6 +95,13 @@ export interface FakeDatabase {
 /**
  * Builds a `Database` whose four entry points are spies. Queue results with
  * `select.mockReturnValueOnce(queryResult([...]))` in call order.
+ *
+ * `transaction` runs its callback against this same object rather than a
+ * separate one, so a spec queues results for statements inside and outside a
+ * transaction in one sequence and does not have to know which is which. What
+ * that cannot model is rollback or isolation — the two things a fake has no
+ * business claiming — and anything resting on them belongs in
+ * `storage-governor.integration.spec.ts`, against a real Postgres.
  */
 export function fakeDatabase(): FakeDatabase {
   const select = vi.fn(() => queryResult([]));
@@ -98,8 +109,11 @@ export function fakeDatabase(): FakeDatabase {
   const update = vi.fn(() => queryResult([]));
   const remove = vi.fn(() => queryResult([]));
 
+  const db: Record<string, unknown> = { select, insert, update, delete: remove };
+  db.transaction = (fn: (tx: unknown) => unknown) => fn(db);
+
   return {
-    db: { select, insert, update, delete: remove } as unknown as Database,
+    db: db as unknown as Database,
     select,
     insert,
     update,

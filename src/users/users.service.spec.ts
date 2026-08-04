@@ -66,8 +66,8 @@ describe('UsersService', () => {
         usage: {
           videoCount: 3,
           maxVideos: QUOTAS.maxVideosPerUser,
+          maxVideoDurationSec: QUOTAS.maxVideoDurationSec,
           storageBytes: 1024,
-          maxStorageBytes: QUOTAS.maxTotalBytesPerUser,
         },
         uploadsEnabled: true,
       });

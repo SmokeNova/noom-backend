@@ -91,6 +91,18 @@ export const envSchema = z.object({
   STORAGE_WARN_RATIO: z.coerce.number().gt(0).lte(1).default(0.8),
   STORAGE_TRIP_RATIO: z.coerce.number().gt(0).lte(1).default(1.0),
 
+  /**
+   * Comma-separated `user.id` values allowed to read `/system/storage` and flip
+   * the upload kill switch by hand (§2.6.4 step 6).
+   *
+   * Ids and not email addresses: verification is off, so `user.email` is
+   * self-asserted (§7.2.1) and authorising on it would let anyone claim the
+   * operator's address at sign-up. Unset means nobody, which is the correct
+   * default — every control that actually protects the free tier works with no
+   * operator configured.
+   */
+  ADMIN_USER_IDS: z.string().optional(),
+
   // Rate limiting needs no configuration: it is in-process now (§14.2), which
   // a single-instance deployment makes correct. No Redis, no credentials.
 

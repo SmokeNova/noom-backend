@@ -41,14 +41,23 @@ export interface StorageProvider {
   createMultipart(key: string, contentType: string): Promise<{ uploadId: string }>;
 
   /**
-   * Mints one presigned PUT per requested part number. The caller is
-   * responsible for refusing part numbers past `partCountFor(declaredSize)` —
-   * this method deliberately does not know the video's declared size.
+   * Mints one presigned PUT per requested part, each pinned to an exact byte
+   * count. The caller is responsible for refusing part numbers past
+   * `partCountFor(declaredSize)` — this method deliberately does not know the
+   * video's declared size.
+   *
+   * **`contentLength` is signed, not advisory** (§2.6.3). Verified against
+   * Backblaze B2 on 2026-08-03 with a deliberately oversized body: it answers
+   * `403 SignatureDoesNotMatch`, and an undersized one does too. That closes the
+   * plan's open question and makes the per-video byte ceiling *exact* rather
+   * than exact-plus-one-part — a client cannot push 8 MiB at a part we sized at
+   * 12 KiB. S3 famously does not enforce this, so the guarantee is B2's; the
+   * part-count ceiling still stands on its own if a future provider ignores it.
    */
   signPartUrls(
     key: string,
     uploadId: string,
-    partNumbers: readonly number[],
+    parts: readonly { partNumber: number; contentLength: number }[],
     ttlSec?: number,
   ): Promise<{ partNumber: number; url: string }[]>;
 

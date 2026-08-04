@@ -18,8 +18,9 @@ import { E2E_PROXY_SECRET } from './test-env';
  * with no network while still exercising the composition, which is where
  * app-wide provider mistakes actually show up.
  *
- * Integration tests against a real Postgres (Testcontainers) arrive with the
- * storage governor in Phase 2 — see §21.
+ * What needs a real database — the storage governor's admission race — lives in
+ * `src/governor/storage-governor.integration.spec.ts`, which runs against
+ * `TEST_DATABASE_URL` and skips without it.
  */
 const PROXY_SECRET = E2E_PROXY_SECRET;
 
@@ -50,6 +51,16 @@ describe('Noom API (e2e)', () => {
   const db = fakeDatabase();
   const getSession = vi.fn().mockResolvedValue(null);
 
+  /**
+   * One object, referenced by both the provider and its own `transaction` — see
+   * the note at `overrideProvider(DRIZZLE)` for why it is not a spread.
+   */
+  const fakeDrizzle: Record<string, unknown> = {
+    ...db.db,
+    execute: vi.fn().mockResolvedValue([]),
+  };
+  fakeDrizzle.transaction = (fn: (tx: unknown) => unknown) => fn(fakeDrizzle);
+
   /** Answers `GET /me`'s two reads: the profile row, then the storage ledger. */
   const seedMeReads = () => {
     db.select.mockReturnValueOnce(queryResult([PROFILE_ROW]));
@@ -63,7 +74,19 @@ describe('Noom API (e2e)', () => {
       .overrideProvider(PG_POOL)
       .useValue({ end: vi.fn() })
       .overrideProvider(DRIZZLE)
-      .useValue({ ...db.db, execute: vi.fn().mockResolvedValue([]) })
+      /**
+       * `transaction` runs its callback against **this same object**, not a
+       * fresh spread of `db.db`. A copy would be missing every override defined
+       * here — `execute` today, whatever gets added tomorrow — so the same call
+       * would work outside a transaction and throw inside one, which is exactly
+       * the difference these tests are least equipped to notice.
+       *
+       * Nothing is actually opened: what these tests exercise is which requests
+       * are refused and with what code, and the transactional behaviour that
+       * genuinely matters is covered against a real Postgres in
+       * `storage-governor.integration.spec.ts`.
+       */
+      .useValue(fakeDrizzle)
       .overrideProvider(STORAGE_PROVIDER)
       .useValue({
         ping: vi.fn().mockResolvedValue(undefined),
@@ -290,6 +313,121 @@ describe('Noom API (e2e)', () => {
         .expect(200);
 
       expect(res.headers['x-ratelimit-limit']).toBeUndefined();
+    });
+  });
+
+  /**
+   * Phase 2's routes, exercised through the real guard/pipe/filter stack. The
+   * database is a fake, so what these assert is the composition — who is
+   * refused, what a bad body does, and which status code a client branches on.
+   * The behaviour that needs a real database is in
+   * `governor/storage-governor.integration.spec.ts`.
+   */
+  describe('videos and upload', () => {
+    const post = (path: string) => request(server()).post(path).set('x-proxy-secret', PROXY_SECRET);
+
+    const VIDEO_ID = '7a3f2c8e-0000-4000-8000-000000000001';
+    const validDraft = {
+      title: 'Sprint demo',
+      durationMs: 42_000,
+      sizeBytes: 12 * 1024 * 1024,
+      mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      width: 1920,
+      height: 1080,
+      recordingMode: 'screen',
+    };
+
+    it('401s an unauthenticated library read', async () => {
+      getSession.mockResolvedValueOnce(null);
+      await withProxy('/videos').expect(401);
+    });
+
+    it('is not reachable around the proxy', async () => {
+      await request(server()).get('/videos').expect(403);
+    });
+
+    it('rejects a draft declaring more than the per-video byte cap', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+
+      const res = await post('/videos')
+        .send({ ...validDraft, sizeBytes: 200 * 1024 * 1024 })
+        .expect(400);
+
+      expect(res.body).toMatchObject({ statusCode: 400 });
+    });
+
+    it('rejects a draft longer than the five-minute cap', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post('/videos')
+        .send({ ...validDraft, durationMs: 301_000 })
+        .expect(400);
+    });
+
+    /**
+     * `mimeType` becomes an object key's extension and comes back as a
+     * `Content-Type` on playback, so it is allow-listed rather than parsed.
+     */
+    it('rejects a container it does not serve', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      // No `db.select` is queued: the container is checked before the quota
+      // transaction is opened, which is the cheap-rejection ordering §5.4 wants.
+      const res = await post('/videos')
+        .send({ ...validDraft, mimeType: 'text/html' })
+        .expect(415);
+
+      expect(res.body).toMatchObject({ error: 'unsupported_container' });
+    });
+
+    it('rejects unknown keys on a draft', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post('/videos')
+        .send({ ...validDraft, status: 'ready' })
+        .expect(400);
+    });
+
+    it('rejects a non-uuid video id rather than reaching the database', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post('/videos/not-a-uuid/upload/init').expect(400);
+    });
+
+    it('404s an upload against a video that is not yours', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      db.select.mockReturnValueOnce(queryResult([])); // requireOwned finds nothing
+
+      const res = await post(`/videos/${VIDEO_ID}/upload/init`).expect(404);
+      // 404 rather than 403 on purpose: a 403 would confirm the id exists.
+      expect(res.body).toMatchObject({ error: 'video_not_found' });
+    });
+
+    it('rejects an empty part-urls request', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post(`/videos/${VIDEO_ID}/upload/part-urls`).send({ partNumbers: [] }).expect(400);
+    });
+
+    it('rejects repeated part numbers before any URL is minted', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post(`/videos/${VIDEO_ID}/upload/part-urls`)
+        .send({ partNumbers: [1, 1] })
+        .expect(400);
+    });
+  });
+
+  /**
+   * `/system/storage` is the manual kill switch. `ADMIN_USER_IDS` is unset in
+   * the test environment, which is also the shipped default — so the assertion
+   * here is that the default is "nobody", not "everybody".
+   */
+  describe('GET /system/storage', () => {
+    it('403s a signed-in user who is not an operator', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+
+      const res = await withProxy('/system/storage').expect(403);
+      expect(res.body).toMatchObject({ error: 'admin_only' });
+    });
+
+    it('401s before it even considers the operator list', async () => {
+      getSession.mockResolvedValueOnce(null);
+      await withProxy('/system/storage').expect(401);
     });
   });
 

@@ -117,12 +117,36 @@ async function main(): Promise<void> {
     );
   }
 
-  await s3.send(
-    new PutBucketCorsCommand({
-      Bucket: bucket,
-      CORSConfiguration: { CORSRules: buildCorsRules(origins) },
-    }),
-  );
+  const putCors = () =>
+    s3.send(
+      new PutBucketCorsCommand({
+        Bucket: bucket,
+        CORSConfiguration: { CORSRules: buildCorsRules(origins) },
+      }),
+    );
+
+  try {
+    await putCors();
+  } catch (error) {
+    if (!isNativeCorsConflict(error)) throw error;
+
+    /**
+     * A bucket configured through the B2 web console carries **native** CORS
+     * rules — ones whose `allowedOperations` name `b2_download_file_by_name`
+     * rather than `s3_get`. B2's S3 layer refuses to overwrite those: it answers
+     * "The bucket contains B2 Native CORS rules. Please use B2 Native API
+     * instead", and there is no S3 call that clears them.
+     *
+     * The console's default rule is also useless for uploading — `GET`/`HEAD`
+     * only, no `PUT`, no exposed `ETag` — so this is the state a real bucket
+     * starts in, not an edge case. Clearing the native rules first and letting
+     * the S3 call write ours keeps this script the single source of truth.
+     */
+    console.log('! Bucket carries B2-native CORS rules; clearing them via the native API.');
+    await clearNativeCorsRules(bucket);
+    await putCors();
+  }
+
   const cors = await s3.send(new GetBucketCorsCommand({ Bucket: bucket }));
   console.log('✓ CORS rules applied:');
   console.log(JSON.stringify(cors.CORSRules, null, 2));
@@ -151,6 +175,63 @@ async function main(): Promise<void> {
   }
 
   console.log('\nDone.');
+}
+
+function isNativeCorsConflict(error: unknown): boolean {
+  return error instanceof Error && /B2 Native CORS rules|B2 Native API/i.test(error.message);
+}
+
+/**
+ * Empties the bucket's CORS rules through B2's own API, which is the only thing
+ * that can remove native ones.
+ *
+ * Uses the same application key as everything else: a B2 application key *is*
+ * the S3 credential pair, `keyID` and `applicationKey`, so nothing extra needs
+ * provisioning. It needs the `writeBuckets` capability, which a key scoped to
+ * this bucket with read and write already has.
+ */
+async function clearNativeCorsRules(bucket: string): Promise<void> {
+  const credentials = `${required('S3_ACCESS_KEY_ID')}:${required('S3_SECRET_ACCESS_KEY')}`;
+
+  const authResponse = await fetch('https://api.backblazeb2.com/b2api/v3/b2_authorize_account', {
+    headers: { Authorization: `Basic ${Buffer.from(credentials).toString('base64')}` },
+  });
+  if (!authResponse.ok) {
+    throw new Error(
+      `b2_authorize_account failed: ${authResponse.status} ${await authResponse.text()}`,
+    );
+  }
+
+  const auth = (await authResponse.json()) as {
+    accountId: string;
+    authorizationToken: string;
+    apiInfo: { storageApi: { apiUrl: string } };
+  };
+  const apiUrl = auth.apiInfo.storageApi.apiUrl;
+
+  const call = async (name: string, body: unknown): Promise<unknown> => {
+    const response = await fetch(`${apiUrl}/b2api/v3/${name}`, {
+      method: 'POST',
+      headers: { Authorization: auth.authorizationToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok)
+      throw new Error(`${name} failed: ${response.status} ${await response.text()}`);
+    return response.json();
+  };
+
+  const { buckets } = (await call('b2_list_buckets', {
+    accountId: auth.accountId,
+    bucketName: bucket,
+  })) as { buckets: { bucketId: string }[] };
+
+  if (!buckets[0]) throw new Error(`b2_list_buckets returned no bucket named "${bucket}"`);
+
+  await call('b2_update_bucket', {
+    accountId: auth.accountId,
+    bucketId: buckets[0].bucketId,
+    corsRules: [],
+  });
 }
 
 main().catch((error: unknown) => {

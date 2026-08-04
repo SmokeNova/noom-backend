@@ -85,11 +85,11 @@ export class S3StorageProvider implements StorageProvider {
   async signPartUrls(
     key: string,
     uploadId: string,
-    partNumbers: readonly number[],
+    parts: readonly { partNumber: number; contentLength: number }[],
     ttlSec = PART_URL_TTL_SEC,
   ): Promise<{ partNumber: number; url: string }[]> {
     return Promise.all(
-      partNumbers.map(async (partNumber) => ({
+      parts.map(async ({ partNumber, contentLength }) => ({
         partNumber,
         url: await getSignedUrl(
           this.client,
@@ -98,8 +98,23 @@ export class S3StorageProvider implements StorageProvider {
             Key: key,
             UploadId: uploadId,
             PartNumber: partNumber,
+            ContentLength: contentLength,
           }),
-          { expiresIn: ttlSec },
+          {
+            expiresIn: ttlSec,
+            /**
+             * Without this the SDK signs `host` alone and the length rides along
+             * unsigned — which is the S3 behaviour §2.6.3 warned about. Naming
+             * `content-length` as a signable header is what folds the exact byte
+             * count into the signature, and B2 then rejects any body of a
+             * different size with `403 SignatureDoesNotMatch`.
+             *
+             * The browser sets `Content-Length` itself from the Blob it is
+             * sending and forbids scripts from overriding it, so this cannot be
+             * spoofed from the page that received the URL.
+             */
+            signableHeaders: new Set(['content-length']),
+          },
         ),
       })),
     );

@@ -7,11 +7,13 @@ The frontend lives in a separate repository (`noom-frontend`, Next.js 16). The f
 architecture spec is `IMPLEMENTATION_PLAN.md`, one directory up — section numbers referenced
 throughout this repo (`§2.6.4`, `§14.1`, …) point there.
 
-**Status: baseline infrastructure complete, and Phase 1's server side with it.** Config, database
-schema, auth, object storage, rate limiting and the cross-cutting layer are in place and tested;
-sign-up now creates a `user_profile` row and `GET /me` answers with the user, their onboarding
-state and their quota usage. The remaining feature routes (videos, upload, sharing, comments,
-views, transcripts, folders) are not built yet — see [Roadmap](#roadmap).
+**Status: Phases 0–2 complete.** Config, database schema, auth, object storage, rate limiting and
+the cross-cutting layer are in place and tested; sign-up creates a `user_profile` row and `GET /me`
+answers with the user, their onboarding state and their quota usage; and **recordings now upload**
+— draft creation, multipart upload straight from the browser to B2, `HeadObject` verification, the
+owner's library, and the [storage governor](#the-storage-governor) that keeps all of it inside a
+free tier. Sharing, comments, views, transcripts and folders are not built yet — see
+[Roadmap](#roadmap).
 
 ---
 
@@ -53,8 +55,8 @@ what makes it free at all.
 
 **3. Storage is governed by us, not by the provider.** The free tier is 10 GB; we budget 8 GiB and
 keep a global byte ledger with a reservation-based admission gate, so N concurrent uploads cannot
-each see "there's room" and all pass. The schema for this is in place
-(`app_state`, `upload_reservations`); the service that uses it lands in Phase 2 (§2.6.4).
+each see "there's room" and all pass. Built, tested against a real Postgres, and described in
+[The storage governor](#the-storage-governor) (§2.6.4).
 
 **4. Object storage sits behind one port.** `StorageProvider` in `src/storage/` is the only seam;
 an ESLint rule forbids `@aws-sdk/*` imports anywhere else. Every candidate provider except
@@ -125,6 +127,71 @@ arrive and "forgot password" would dead-end. Adding a provider (Resend, Postmark
 single change that turns both on. Until then the web app should not show a "forgot password?"
 link.
 
+### Recording → uploaded, route by route
+
+The browser finalizes the recording locally, then walks this sequence. Video bytes never touch
+this process; every call below is a short metadata operation that decides whether — and to exactly
+where — the browser is allowed to write.
+
+```
+POST /videos                        declare {title, durationMs, sizeBytes, mimeType, …}
+                                    → per-user quota, FOR UPDATE on user_profile
+                                    → { id, slug, status: 'draft' }
+
+POST /videos/:id/upload/init        → global admission gate, reservation taken
+                                    → CreateMultipartUpload
+                                    → { partSize: 8 MiB, partCount, partUrlTtlSec }
+
+POST /videos/:id/upload/part-urls   { partNumbers: [1..n] }
+                                    → refuses n > partCount, and > 3 mints per part
+                                    → [{ partNumber, url, contentLength }]
+
+     ── browser PUTs each slice straight at B2, collects ETags ──
+
+POST /videos/:id/thumbnail-url      → one presigned PUT for the poster frame
+POST /videos/:id/upload/complete    { parts: [{partNumber, etag}], hasThumbnail }
+                                    → CompleteMultipartUpload, then HeadObject
+                                    → ledger written from the VERIFIED size
+                                    → status: 'ready'
+
+POST /videos/:id/upload/abort       → aborts the multipart upload, releases the
+                                      reservation, hands the quota slot back
+```
+
+Two status codes carry meaning and the web app branches on both: **507 `storage_full`** (the global
+budget would be exceeded) and **503 `storage_paused`** (the kill switch is off). Both are refused
+at `upload/init` — before a single byte leaves the browser, not after a five-minute take.
+
+### The storage governor
+
+The control that makes this project free rather than cheap (§2.6.4). It rests on one property of
+the architecture: **the bucket is private and the only writer is a presigned URL this process
+mints**, so refusing to mint is not advice to a client, it is the absence of the capability.
+
+| Layer                        | Where                            | What it bounds                                                                                                         |
+| ---------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Global ledger + reservations | `upload/init`, `FOR UPDATE`      | Ten users cannot collectively fill the tier; N concurrent inits cannot all pass                                        |
+| Part-count ceiling           | `upload/part-urls`               | Never more than `ceil(size / 8 MiB)` part numbers, ever, per video                                                     |
+| **Signed `Content-Length`**  | `upload/part-urls`               | Each URL accepts _exactly_ the bytes it was sized for                                                                  |
+| Mint budget                  | `upload_reservations.part_mints` | Retries are legitimate; three per part, then no more                                                                   |
+| `HeadObject` at complete     | `upload/complete`                | The ledger is written from the bucket's number, never the client's                                                     |
+| Sweeper (6-hourly)           | `jobs/storage-sweeper.job.ts`    | Expired reservations released, abandoned multipart uploads aborted, deleted objects purged                             |
+| Reconcile (6-hourly)         | `jobs/storage-reconcile.job.ts`  | Ledger rebuilt from rows, then checked against the bucket's real size — and trips the switch on the bucket's authority |
+
+**The signed `Content-Length` row is new, and it closes §2.6.3's open question.** The plan had to
+assume a client could push a full 8 MiB part where less was declared, capping overshoot at "one
+part per video" rather than zero, because S3 famously does not enforce a presigned `Content-Length`
+and nobody had checked whether B2 does. It does: verified 2026-08-03 against the live bucket, a
+body one byte over answers `403 SignatureDoesNotMatch`, and so does one byte under. So each part
+URL is signed to `partSizeFor(declaredSize, partNumber)` and the per-video ceiling is now exact.
+`s3-storage.provider.spec.ts` pins both halves — the `ContentLength` input and the
+`signableHeaders` entry — because dropping either silently reverts the guarantee while leaving the
+URL working.
+
+To watch it refuse an upload, set `GLOBAL_STORAGE_BUDGET_BYTES` to a few MB and record: `init`
+answers 507 and nothing is uploaded. `POST /system/storage/uploads {"enabled": false}` does the
+same thing by hand for whoever is listed in `ADMIN_USER_IDS`.
+
 ### Deliberate deviations from the plan
 
 | Plan says                                            | We do                                                     | Why                                                                                                                                                                                                                                                                                                        |
@@ -157,13 +224,18 @@ src/
 ├─ auth/                   Better Auth instance, Argon2id hasher, controller, guards
 ├─ users/                  GET /me, onboarding completion, the user_profile row
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
+├─ governor/               The global byte ledger, admission gate and kill switch (§2.6.4)
+├─ videos/                 Draft creation, the owner's library, soft delete
+├─ upload/                 Multipart lifecycle — init, part-urls, complete, abort, thumbnail
+├─ jobs/                   @nestjs/schedule — the 6-hourly sweeper and the reconcile
+├─ system/                 GET/POST /system/storage — operator view and manual kill switch
 ├─ ratelimit/              in-process sliding window, @RateLimit decorator, guard
 ├─ common/                 Exception filter, logging interceptor, ProxyGuard, ids, QUOTAS
 └─ health/                 GET /health (real probes) + GET /health/live (no dependencies)
 ```
 
-Feature modules (`videos/`, `upload/`, `comments/`, `views/`, `sharing/`, `transcripts/`,
-`folders/`, `jobs/`) join `src/` as each phase below is built.
+The remaining feature modules (`comments/`, `views/`, `sharing/`, `transcripts/`, `folders/`) join
+`src/` as each phase below is built.
 
 ### Codebase map
 
@@ -333,8 +405,8 @@ localhost later by pointing `PUBLIC_ORIGIN` at production and re-running.
 
 Timing, precisely:
 
-- **Nothing needs it today.** No code path uploads yet — that arrives with the storage governor in
-  Phase 2 and the upload flow in Phase 3.
+- **Run it before you try to record.** Uploads go straight from the browser to the bucket, so a
+  bucket with the console's default CORS fails at the first `PUT`.
 - **CORS must be right before the first browser upload**, and it is origin-specific, so it gets
   re-run whenever an origin changes.
 - **The lifecycle rule is not origin-specific and is worth setting now.** It only matters once
@@ -345,6 +417,13 @@ Timing, precisely:
 > hand-edited CORS rule typically allows only `GET`/`HEAD`, from whatever origin was typed, with no
 > `ExposeHeaders` — which blocks uploads at the `PUT` and then again at `CompleteMultipartUpload`.
 > Run the script rather than clicking through the console.
+>
+> **And the console's rules cannot simply be overwritten.** Rules created there are _B2-native_
+> ones — their `allowedOperations` name `b2_download_file_by_name` rather than `s3_get` — and B2's
+> S3 layer refuses to replace them: `PutBucketCors` answers _"The bucket contains B2 Native CORS
+> rules. Please use B2 Native API instead"_, and no S3 call clears them. The script detects that
+> message, empties the native rules through `b2_update_bucket` using the same application key, and
+> retries. Nothing extra to provision — a B2 application key **is** the S3 credential pair.
 
 #### What `storage:setup` configures, and why both parts matter
 
@@ -450,10 +529,40 @@ wrote a `user_profile` row with the name from the form, `GET /me` returned it wi
 answers, a second `GET /me` agreed, a body with an unknown key was rejected 400, and `/me` without
 a cookie was 401.
 
-Not yet present, and deliberately so: Testcontainers integration tests. They arrive with the
-storage governor in Phase 2, where the thing worth testing (N concurrent `upload/init` calls
-against a budget with room for one must produce exactly one success) actually needs a real
-Postgres (§21).
+### The one suite that needs a real database
+
+`src/governor/storage-governor.integration.spec.ts` covers what a fake cannot: N concurrent
+`upload/init` calls against a budget with room for three must produce exactly three successes. It
+**skips unless `TEST_DATABASE_URL` is set**, so `npm test` stays offline.
+
+```bash
+TEST_DATABASE_URL='postgres://…' npm test
+```
+
+§21 called for Testcontainers. It needs a Docker daemon, which neither the machine this was
+written on nor the free CI has — and a suite that cannot run reads as coverage while asserting
+nothing. So it points at any Postgres (the dev Neon project is fine) and isolates itself in a
+throwaway schema that is dropped afterwards.
+
+Two things that cost real time and are worth not rediscovering:
+
+- **It connects to the _unpooled_ Neon host**, deriving it by stripping `-pooler`. Through
+  PgBouncer in transaction mode a session-level `SET search_path` does not survive to the next
+  transaction, so the governor's queries silently resolved against `public` and the suite ran
+  against the real ledger. Passing `options=-c search_path=…` instead is refused outright by the
+  pooler (`08P01 unsupported startup parameter`). Only the direct host does both. This is a
+  harness problem, not an application one — the governor's `FOR UPDATE` reads are inside
+  transactions, which transaction pooling keeps on one server connection start to finish.
+- **Its raw setup queries are schema-qualified**, so that if `search_path` is ever wrong again the
+  suite fails rather than truncating the real `videos` table.
+
+The Phase 2 routes were also driven by hand against the live Neon project and the real B2 bucket:
+sign up → create draft → init → mint part URLs → PUT three parts straight at the bucket → upload a
+poster → complete → confirm the library, the presigned thumbnail and `/me`'s usage → delete →
+confirm the ledger returned to zero. Every refusal path was exercised in the same run: a part
+number past the ceiling (400), an oversized part body (**403 from B2 itself**, which is the signed
+`Content-Length` holding), an incomplete part list (400), and `init` on an already-ready video
+(409).
 
 ---
 
@@ -568,8 +677,11 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
 - [x] **Phase 1 — Auth.** `user_profile` creation hook, `GET /me`, `POST /me/onboarding`, auth
       writes rate limited. The screens, the protected routes and the Safari hard-refresh check are
       the web app's half of this phase and live in `noom-frontend`.
-- [ ] **Phase 2 — Record & upload.** Multipart upload, per-user quotas, and the storage governor
-      built in from the first upload, not retrofitted.
+- [x] **Phase 2 — Record & upload.** Draft creation, multipart upload straight from the browser to
+      B2, `HeadObject` verification, per-user quotas, the owner's library, the scheduled sweeper
+      and reconcile, and the storage governor built in from the first upload rather than
+      retrofitted. The recorder, OPFS buffering, the remux/poster step and the upload UI are the
+      web app's half and live in `noom-frontend`.
 - [ ] **Phase 3 — Playback.** Presigned GETs, seeking correct in Chrome/Firefox/Safari.
 - [ ] **Phase 4 — Sharing.** `VideoAccessGuard`, password protection, email grants, embeds.
 - [ ] **Phase 5 — Comments & views.** Timestamped threads, reactions, view sessions, analytics.
