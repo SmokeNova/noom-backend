@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { StorageModule } from '../storage/storage.module';
+import { TranscriptsModule } from '../transcripts/transcripts.module';
 import { VideosModule } from '../videos/videos.module';
 import { SharingController } from './sharing.controller';
 import { VideoAccessGuard } from './video-access.guard';
@@ -18,7 +19,7 @@ import { WatchService } from './watch.service';
  * §9.4, imported, never re-derived.
  */
 @Module({
-  imports: [AuthModule, StorageModule, VideosModule],
+  imports: [AuthModule, StorageModule, VideosModule, TranscriptsModule],
   controllers: [WatchController, SharingController],
   providers: [VideoAccessService, VideoPasswordService, VideoAccessGuard, WatchService],
   /**

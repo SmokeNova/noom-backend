@@ -22,6 +22,24 @@ const TEST_ENV: Record<string, string> = {
   S3_BUCKET: 'noom-media-test',
   PROXY_SHARED_SECRET: E2E_PROXY_SECRET,
   // Nothing here for rate limiting: it is in-process and unconfigured (§14.2).
+
+  /**
+   * **Deliberately blanked** — the empty string is the sentinel below that
+   * *deletes* the variable rather than defaulting it.
+   *
+   * Every other entry here is a placeholder that reaches nothing real. This one
+   * is different, because `ConfigModule` loads the developer's `.env`, so a real
+   * `GENAI_API_KEY` would be present and the transcript routes would make live,
+   * billable calls to Google from `npm test`. Deleting it holds the suite to the
+   * promise the README makes — the whole thing runs offline — and has the side
+   * benefit of exercising the "no provider configured" path, which is the one a
+   * fresh clone and CI both take.
+   *
+   * The provider adapter is tested against a stubbed `fetch` in
+   * `src/ai/gemini-transcription.provider.spec.ts`; the real request shape was
+   * verified by hand against the live API.
+   */
+  GENAI_API_KEY: '',
 };
 
 for (const [key, value] of Object.entries(TEST_ENV)) {

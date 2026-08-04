@@ -1,10 +1,14 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
+import { TRANSCRIPTION_PROVIDER, type TranscriptionProvider } from '../ai/ai.port';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { APP_STATE_ID, appState, userProfile } from '../db/schema';
-import type { CompleteOnboardingInput } from './dto/complete-onboarding.dto';
+import type {
+  CompleteOnboardingInput,
+  UpdatePreferencesInput,
+} from './dto/complete-onboarding.dto';
 import { loadUserProfile, type UserProfileRow } from './user-profile.repository';
 
 /**
@@ -27,6 +31,8 @@ export interface MeResponse {
     role: string | null;
     workspaceName: string | null;
     defaultVisibility: UserProfileRow['defaultVisibility'];
+    /** Whether a new recording gets a transcript without being asked (§12). */
+    transcriptsEnabled: boolean;
   };
   /**
    * Split out from `profile` because it is the one field routing depends on:
@@ -60,13 +66,28 @@ export interface MeResponse {
    * inside `upload/init`, which Phase 2 adds.
    */
   uploadsEnabled: boolean;
+  /**
+   * Whether this deployment has an AI provider configured at all (§12).
+   *
+   * Separate from `profile.transcriptsEnabled`, and the pair is what lets the
+   * web app render three distinct states rather than two: the feature does not
+   * exist here (`aiEnabled: false` — hide it entirely, including the Settings
+   * toggle, because a switch for something that cannot happen is worse than no
+   * switch), the user has it off, and the user has it on. Derived from
+   * `GENAI_API_KEY` being set, so a deployment without a key is a coherent
+   * product rather than a broken one.
+   */
+  aiEnabled: boolean;
 }
 
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
 
-  constructor(@Inject(DRIZZLE) private readonly db: Database) {}
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    @Inject(TRANSCRIPTION_PROVIDER) private readonly ai: TranscriptionProvider,
+  ) {}
 
   async getMe(user: SessionUser): Promise<MeResponse> {
     const [profile, uploadsEnabled] = await Promise.all([
@@ -95,8 +116,34 @@ export class UsersService {
         role: input.role ?? null,
         workspaceName: input.workspaceName ?? null,
         defaultVisibility: input.defaultVisibility,
+        transcriptsEnabled: input.transcriptsEnabled,
         onboardingCompletedAt: existing.onboardingCompletedAt ?? new Date(),
       })
+      .where(eq(userProfile.userId, user.id))
+      .returning();
+
+    return this.toResponse(user, updated ?? existing, await this.uploadsEnabled());
+  }
+
+  /**
+   * The Settings page's writes (`PATCH /me/preferences`).
+   *
+   * Only the fields that were sent are written, so toggling transcripts cannot
+   * reset the default visibility to whatever the form last rendered. `existing`
+   * is loaded first because it also creates the row if the sign-up hook's write
+   * was the one that failed (see `user-profile.repository.ts`) — a settings save
+   * is a bad place to discover an account has no profile.
+   */
+  async updatePreferences(user: SessionUser, input: UpdatePreferencesInput): Promise<MeResponse> {
+    const existing = await loadUserProfile(this.db, user.id, user.name);
+
+    const patch: Partial<typeof userProfile.$inferInsert> = {};
+    if (input.transcriptsEnabled !== undefined) patch.transcriptsEnabled = input.transcriptsEnabled;
+    if (input.defaultVisibility !== undefined) patch.defaultVisibility = input.defaultVisibility;
+
+    const [updated] = await this.db
+      .update(userProfile)
+      .set(patch)
       .where(eq(userProfile.userId, user.id))
       .returning();
 
@@ -122,6 +169,7 @@ export class UsersService {
         role: profile.role,
         workspaceName: profile.workspaceName,
         defaultVisibility: profile.defaultVisibility,
+        transcriptsEnabled: profile.transcriptsEnabled,
       },
       onboarding: {
         completed: profile.onboardingCompletedAt !== null,
@@ -134,6 +182,7 @@ export class UsersService {
         storageBytes: profile.storageBytes,
       },
       uploadsEnabled,
+      aiEnabled: this.ai.enabled,
     };
   }
 

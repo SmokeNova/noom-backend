@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeDatabase, payloadOf, queryResult, type FakeDatabase } from '../../test/fake-db';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
+import type { TranscriptionProvider } from '../ai/ai.port';
 import type { UserProfileRow } from './user-profile.repository';
 import { UsersService } from './users.service';
 
@@ -21,6 +22,7 @@ const profile = (overrides: Partial<UserProfileRow> = {}): UserProfileRow =>
     role: null,
     workspaceName: null,
     defaultVisibility: 'private',
+    transcriptsEnabled: true,
     onboardingCompletedAt: null,
     videoCount: 3,
     storageBytes: 1024,
@@ -28,13 +30,21 @@ const profile = (overrides: Partial<UserProfileRow> = {}): UserProfileRow =>
     ...overrides,
   }) satisfies UserProfileRow;
 
+/**
+ * `/me` reports whether the deployment has an AI provider at all, so the fake
+ * only has to answer that one question — the port's other members are never
+ * reached from here.
+ */
+const aiProvider = (enabled: boolean): TranscriptionProvider =>
+  ({ enabled, model: 'test-model' }) as TranscriptionProvider;
+
 describe('UsersService', () => {
   let fake: FakeDatabase;
   let service: UsersService;
 
   beforeEach(() => {
     fake = fakeDatabase();
-    service = new UsersService(fake.db);
+    service = new UsersService(fake.db, aiProvider(true));
   });
 
   /** Profile read, then the `app_state` read — `getMe` issues them in parallel. */
@@ -61,6 +71,7 @@ describe('UsersService', () => {
           role: null,
           workspaceName: null,
           defaultVisibility: 'private',
+          transcriptsEnabled: true,
         },
         onboarding: { completed: false, completedAt: null },
         usage: {
@@ -70,7 +81,20 @@ describe('UsersService', () => {
           storageBytes: 1024,
         },
         uploadsEnabled: true,
+        aiEnabled: true,
       });
+    });
+
+    /**
+     * The flag that decides whether the web app renders the AI surface at all.
+     * A deployment with no `GENAI_API_KEY` is a supported configuration, not a
+     * broken one — so it has to be reportable rather than discovered by a 503.
+     */
+    it('reports AI as unavailable when no provider is configured', async () => {
+      service = new UsersService(fake.db, aiProvider(false));
+      seedGetMe(profile());
+
+      await expect(service.getMe(user)).resolves.toMatchObject({ aiEnabled: false });
     });
 
     /**
@@ -114,6 +138,7 @@ describe('UsersService', () => {
       role: 'Engineer',
       workspaceName: "Maya's workspace",
       defaultVisibility: 'link',
+      transcriptsEnabled: true,
     } as const;
 
     it('stores the answers and stamps the completion date', async () => {
@@ -159,9 +184,30 @@ describe('UsersService', () => {
       await service.completeOnboarding(user, {
         displayName: 'Maya K.',
         defaultVisibility: 'private',
+        transcriptsEnabled: true,
       });
 
       expect(payloadOf(builder, 'set')).toMatchObject({ role: null, workspaceName: null });
+    });
+  });
+
+  describe('updatePreferences', () => {
+    /**
+     * A partial write, and the reason it has to be one: the Settings page has
+     * two independent controls on the same row, so a save that sent the whole
+     * profile would let toggling transcripts revert a default visibility the
+     * user changed in another tab.
+     */
+    it('writes only the fields that were sent', async () => {
+      const builder = queryResult([profile({ transcriptsEnabled: false })]);
+      fake.select.mockReturnValueOnce(queryResult([profile()]));
+      fake.update.mockReturnValueOnce(builder);
+      fake.select.mockReturnValueOnce(queryResult([{ uploadsEnabled: true }]));
+
+      const me = await service.updatePreferences(user, { transcriptsEnabled: false });
+
+      expect(payloadOf(builder, 'set')).toEqual({ transcriptsEnabled: false });
+      expect(me.profile.transcriptsEnabled).toBe(false);
     });
   });
 });

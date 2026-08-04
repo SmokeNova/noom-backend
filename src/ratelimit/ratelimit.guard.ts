@@ -71,14 +71,22 @@ export class RateLimitGuard implements CanActivate {
     const ip = getClientIp(req);
     const user = Reflect.get(req, REQUEST_USER_KEY) as SessionUser | undefined;
 
+    const resourceOf = () => {
+      const params = req.params as Record<string, string | undefined>;
+      return params[options.resourceParam ?? 'id'] ?? 'none';
+    };
+
     switch (scope) {
       case 'ip':
         return `${route}:ip:${ip}`;
-      case 'ip+resource': {
-        const params = req.params as Record<string, string | undefined>;
-        const resource = params[options.resourceParam ?? 'id'] ?? 'none';
-        return `${route}:ip:${ip}:res:${resource}`;
-      }
+      case 'ip+resource':
+        return `${route}:ip:${ip}:res:${resourceOf()}`;
+      case 'user+resource':
+        // Same anonymous fallback as `'user'`, so a route that is guarded today
+        // and optional-auth tomorrow does not silently share one bucket.
+        return user
+          ? `${route}:user:${user.id}:res:${resourceOf()}`
+          : `${route}:ip:${ip}:res:${resourceOf()}`;
       case 'user':
       default:
         // Anonymous callers fall back to IP rather than sharing one bucket.

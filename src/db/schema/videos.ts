@@ -65,6 +65,25 @@ export const videos = pgTable(
 
     // ── AI (§12) ───────────────────────────────────────────────────────────
     transcriptStatus: transcriptStatus('transcript_status').notNull().default('none'),
+    /**
+     * When the current `generating` run started, and null otherwise.
+     *
+     * Generation is an in-process background task on a single instance
+     * (§15.3's reasoning applied to §12): a deploy or a crash mid-run leaves a
+     * row saying `generating` with nothing behind it. §12.4 point 2 asks for a
+     * ten-minute reset, and this column is what makes that decidable — the read
+     * path compares against it and reports `failed`, so a stuck video is
+     * retryable immediately rather than at the next sweep.
+     */
+    transcriptStartedAt: timestamp('transcript_started_at', { withTimezone: true }),
+    /**
+     * Why the last attempt failed, as a machine code the web app maps to a
+     * sentence (`no_audio`, `too_large`, `provider_error`, `timed_out`,
+     * `unusable_output`). A code and not a message: the provider's own error
+     * strings are not ours to put in front of a user, and some of them quote
+     * the request.
+     */
+    transcriptError: varchar('transcript_error', { length: 40 }),
     summary: text('summary'),
     aiTitleSuggested: varchar('ai_title_suggested', { length: 200 }),
 

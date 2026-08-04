@@ -16,6 +16,8 @@ import { OptionalAuthGuard } from '../auth/guards/optional-auth.guard';
 import type { SessionUser } from '../auth/auth.service';
 import { RateLimit } from '../ratelimit/ratelimit.decorator';
 import { RateLimitGuard } from '../ratelimit/ratelimit.guard';
+import { TranscriptsService } from '../transcripts/transcripts.service';
+import type { TranscriptResponse } from '../transcripts/transcript.response';
 import { VideoAccess } from './decorators/video-access.decorator';
 import { ClaimAccessDto, VideoPasswordDto } from './dto/access.dto';
 import { VideoAccessGuard, type VideoAccessContext } from './video-access.guard';
@@ -42,6 +44,7 @@ export class WatchController {
   constructor(
     private readonly watch: WatchService,
     private readonly access: VideoAccessService,
+    private readonly transcripts: TranscriptsService,
   ) {}
 
   @Get()
@@ -55,6 +58,26 @@ export class WatchController {
   @UseGuards(OptionalAuthGuard, VideoAccessGuard)
   playback(@VideoAccess() access: VideoAccessContext) {
     return this.watch.playback(access);
+  }
+
+  /**
+   * The transcript and its chapters, for anyone the guard let in (§16
+   * `GET /videos/:slug/transcript`).
+   *
+   * Behind the same guard as the video itself, which is the whole point: a
+   * transcript is the recording's contents in another form, so a route that
+   * handed it out on a slug alone would be a way to read a password-protected
+   * video without the password.
+   *
+   * Separate from `GET /watch/:slug` rather than folded into it. The watch page
+   * needs the player and the comments immediately and the transcript only once
+   * the panel is opened, and a five-minute transcript is far larger than
+   * everything else on that response put together.
+   */
+  @Get('transcript')
+  @UseGuards(OptionalAuthGuard, VideoAccessGuard)
+  transcript(@VideoAccess() access: VideoAccessContext): Promise<TranscriptResponse> {
+    return this.transcripts.getForViewer(access);
   }
 
   /**

@@ -6,13 +6,13 @@ import {
   NotFoundException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
-import { and, desc, eq, ilike, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, eq, ilike, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { SessionUser } from '../auth/auth.service';
 import { hashPassword } from '../auth/password';
 import { QUOTAS } from '../common/constants/quotas';
 import { generateSlug, generateVideoId } from '../common/ids';
 import { DRIZZLE, type Database } from '../db/database.module';
-import { userProfile, videos } from '../db/schema';
+import { folders, transcripts, userProfile, videos } from '../db/schema';
 import { StorageGovernorService } from '../governor/storage-governor.service';
 import {
   PLAYBACK_URL_TTL_RESTRICTED_SEC,
@@ -25,11 +25,12 @@ import type { StorageProvider } from '../storage/storage.port';
 import type { CreateVideoInput } from './dto/create-video.dto';
 import type { ListVideosQuery } from './dto/list-videos.dto';
 import type { UpdateVideoInput } from './dto/update-video.dto';
+import { SORT_SPECS, decodeCursor, encodeCursor } from './list-cursor';
 import { toVideoResponse, type VideoResponse, type VideoRow } from './video.response';
 
 export interface VideoListPage {
   videos: VideoResponse[];
-  /** `createdAt` of the last row, or null when this is the final page. */
+  /** Opaque position of the last row, or null when this is the final page. */
   nextCursor: string | null;
 }
 
@@ -142,9 +143,17 @@ export class VideosService {
     });
   }
 
-  /** The owner's library (§13.2). Cursor-paginated, newest first. */
+  /**
+   * The owner's library (§13.2) — folder, search, sort, keyset pagination.
+   *
+   * The one join in here is `transcripts`, and it is a `LEFT JOIN` for two
+   * different reasons at once: it is what lets `?q=` reach **spoken words** as
+   * well as titles (§12.5, the "find the video where I said 'rate limiting'"
+   * demo), and it is what `?hasTranscript=` reads. An inner join would quietly
+   * turn every search into "search videos that have a transcript".
+   */
   async list(user: SessionUser, query: ListVideosQuery): Promise<VideoListPage> {
-    const conditions = [
+    const conditions: SQL[] = [
       eq(videos.ownerId, user.id),
       isNull(videos.deletedAt),
       /**
@@ -158,23 +167,96 @@ export class VideosService {
     ];
 
     if (query.filter !== 'all') conditions.push(eq(videos.visibility, query.filter));
-    if (query.cursor) conditions.push(lt(videos.createdAt, new Date(query.cursor)));
-    if (query.q) conditions.push(ilike(videos.title, `%${escapeLike(query.q)}%`));
+    if (query.folderId === 'root') conditions.push(isNull(videos.folderId));
+    else if (query.folderId) conditions.push(eq(videos.folderId, query.folderId));
+
+    if (query.hasTranscript !== undefined) {
+      conditions.push(
+        query.hasTranscript ? isNotNull(transcripts.videoId) : isNull(transcripts.videoId),
+      );
+    }
+
+    const search = query.q ? this.searchCondition(query.q) : null;
+    if (search) conditions.push(search);
+
+    const keyset = query.cursor ? this.keysetCondition(query) : null;
+    if (keyset) conditions.push(keyset);
 
     // One extra row is the cheapest way to know whether there is a next page
     // without a second `COUNT(*)` over the same predicate.
     const rows = await this.db
-      .select()
+      .select({ video: videos })
       .from(videos)
+      .leftJoin(transcripts, eq(transcripts.videoId, videos.id))
       .where(and(...conditions))
-      .orderBy(desc(videos.createdAt))
+      .orderBy(...this.orderFor(query.sort))
       .limit(query.limit + 1);
 
-    const page = rows.slice(0, query.limit);
-    const nextCursor =
-      rows.length > query.limit ? (page.at(-1)?.createdAt.toISOString() ?? null) : null;
+    const page = rows.slice(0, query.limit).map((r) => r.video);
+    const last = page.at(-1);
+    const nextCursor = rows.length > query.limit && last ? encodeCursor(query.sort, last) : null;
 
     return { videos: await this.withThumbnails(page), nextCursor };
+  }
+
+  /**
+   * Title match **or** transcript match (§12.5).
+   *
+   * Two different matchers on purpose. A title is a short string the user typed
+   * and half-remembers, so a substring `ILIKE` is what "search" means there —
+   * `to_tsvector` would stem "recording" to "record" and refuse to match
+   * "rec". The transcript is prose, where the opposite holds: stemming and stop
+   * words are the whole value, and a substring scan over every transcript in the
+   * table would ignore the GIN index that exists for exactly this query.
+   *
+   * `websearch_to_tsquery` rather than `plainto_tsquery` because it accepts what
+   * people actually type into a search box — quoted phrases, `or`, a leading `-`
+   * — and, critically, **never raises on malformed input**. `to_tsquery` throws
+   * a syntax error on a stray `&`, which would turn a half-typed query into a 500.
+   */
+  private searchCondition(q: string): SQL {
+    return or(
+      ilike(videos.title, `%${escapeLike(q)}%`),
+      // `search_vector` is a generated column added by migration 0001 and
+      // deliberately absent from the Drizzle schema (see `db/schema/transcripts.ts`),
+      // so it is named in raw SQL rather than through the query builder.
+      sql`transcripts.search_vector @@ websearch_to_tsquery('english', ${q})`,
+    ) as SQL;
+  }
+
+  /**
+   * "Strictly after the cursor's row, in the active ordering."
+   *
+   * Expressed as a **row-value comparison** — `(view_count, id) < (:v, :id)` —
+   * rather than the `a < :v OR (a = :v AND id < :id)` it expands to. The two are
+   * equivalent to Postgres, which can drive an index scan from either, but only
+   * one of them stays readable when the sort direction flips, and only one makes
+   * it obvious that the tiebreak is part of the comparison rather than an extra
+   * condition someone can drop.
+   *
+   * The cursor's value is bound as a parameter and cast by the column's own
+   * type, so a `view_count` cursor carrying "yesterday" is a type error at the
+   * database rather than a silently different result set.
+   */
+  private keysetCondition(query: ListVideosQuery): SQL | null {
+    const decoded = query.cursor ? decodeCursor(query.cursor) : null;
+    if (!decoded) return null;
+
+    const spec = SORT_SPECS[query.sort];
+    const column = sql.raw(`videos.${spec.column}`);
+    const comparator = spec.direction === 'desc' ? sql.raw('<') : sql.raw('>');
+    const value =
+      spec.column === 'created_at'
+        ? sql`${new Date(decoded.value)}::timestamptz`
+        : sql`${Number(decoded.value)}::integer`;
+
+    return sql`(${column}, videos.id) ${comparator} (${value}, ${decoded.id}::uuid)`;
+  }
+
+  private orderFor(sort: ListVideosQuery['sort']): SQL[] {
+    const spec = SORT_SPECS[sort];
+    const direction = sql.raw(spec.direction === 'desc' ? 'DESC' : 'ASC');
+    return [sql`${sql.raw(`videos.${spec.column}`)} ${direction}`, sql`videos.id ${direction}`];
   }
 
   /**
@@ -226,6 +308,10 @@ export class VideosService {
     const patch: Partial<typeof videos.$inferInsert> = { updatedAt: new Date() };
     if (input.title !== undefined) patch.title = input.title;
     if (input.description !== undefined) patch.description = input.description || null;
+    if (input.folderId !== undefined) {
+      await this.assertOwnedFolder(user, input.folderId);
+      patch.folderId = input.folderId;
+    }
     if (input.visibility !== undefined) patch.visibility = input.visibility;
     if (input.allowComments !== undefined) patch.allowComments = input.allowComments;
     if (input.allowDownload !== undefined) patch.allowDownload = input.allowDownload;
@@ -329,6 +415,34 @@ export class VideosService {
       throw new NotFoundException({ error: 'video_not_found', message: 'Video not found.' });
     }
     return row;
+  }
+
+  /**
+   * The destination folder is the caller's, or a 404.
+   *
+   * §13.1 calls this "an easy IDOR to miss", and it is: without the `ownerId` in
+   * the predicate, `PATCH /videos/:id { folderId }` files *your* recording into
+   * *someone else's* folder, and the 200 that comes back confirms the folder id
+   * was real. `null` is always valid — it is the library's top level, which
+   * every account has.
+   *
+   * This lives here rather than on `FoldersService` on purpose. `FoldersModule`
+   * already imports `VideosModule` so `delete-contents` can soft-delete through
+   * one code path; calling back the other way would close the cycle for a single
+   * one-row query.
+   */
+  private async assertOwnedFolder(user: SessionUser, folderId: string | null): Promise<void> {
+    if (folderId === null) return;
+
+    const [row] = await this.db
+      .select({ id: folders.id })
+      .from(folders)
+      .where(and(eq(folders.id, folderId), eq(folders.ownerId, user.id)))
+      .limit(1);
+
+    if (!row) {
+      throw new NotFoundException({ error: 'folder_not_found', message: 'Folder not found.' });
+    }
   }
 
   private async withThumbnails(rows: VideoRow[]): Promise<VideoResponse[]> {

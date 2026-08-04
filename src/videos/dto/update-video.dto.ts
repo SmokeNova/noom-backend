@@ -18,6 +18,13 @@ export const updateVideoSchema = z
     title: z.string().trim().min(1).max(200).optional(),
     /** `null` clears it; an empty string is the same intention, spelled worse. */
     description: z.string().trim().max(5000).nullable().optional(),
+    /**
+     * Where the video is filed (§13.1's drag-to-move). `null` is the library's
+     * top level. The service checks the folder is the **caller's** before
+     * writing it — filing your own recording into someone else's folder is the
+     * IDOR §13.1 warns about, and it is one line away from working.
+     */
+    folderId: z.string().uuid().nullable().optional(),
     visibility: z.enum(['private', 'link', 'restricted']).optional(),
     allowComments: z.boolean().optional(),
     allowDownload: z.boolean().optional(),

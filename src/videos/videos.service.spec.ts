@@ -6,6 +6,7 @@ import {
   PLAYBACK_URL_TTL_RESTRICTED_SEC,
   PLAYBACK_URL_TTL_SEC,
 } from '../storage/storage.constants';
+import type { ListVideosQuery } from './dto/list-videos.dto';
 import { VideosService } from './videos.service';
 
 function build() {
@@ -81,15 +82,25 @@ describe('VideosService.getOwned', () => {
 });
 
 describe('VideosService.list', () => {
+  /** `list` joins `transcripts`, so its rows arrive under a `video` key. */
+  const listQuery = (over: Partial<ListVideosQuery> = {}): ListVideosQuery => ({
+    filter: 'all',
+    limit: 50,
+    sort: 'newest',
+    ...over,
+  });
+
   /**
    * Ten videos means ten six-hour grants on a page where at most one will be
    * clicked. The thumbnail is the only URL the library actually renders.
    */
   it('leaves playback unsigned across the library', async () => {
     const { service, db, storage } = build();
-    db.select.mockReturnValueOnce(queryResult([videoRow(), videoRow({ id: 'video-2' })]));
+    db.select.mockReturnValueOnce(
+      queryResult([{ video: videoRow() }, { video: videoRow({ id: 'video-2' }) }]),
+    );
 
-    const page = await service.list(TEST_USER, { filter: 'all', limit: 50 } as never);
+    const page = await service.list(TEST_USER, listQuery());
 
     expect(page.videos.map((v) => v.playbackUrl)).toEqual([null, null]);
     expect(storage.signGetUrl).toHaveBeenCalledTimes(2);
@@ -97,6 +108,34 @@ describe('VideosService.list', () => {
       expect.stringContaining('source.mp4'),
       expect.anything(),
     );
+  });
+
+  /**
+   * The page is fetched with `limit + 1` rows: the extra one is how "is there
+   * more" is answered without a second `COUNT(*)`, and it must not be rendered.
+   */
+  it('drops the probe row and hands back a cursor', async () => {
+    const { service, db } = build();
+    db.select.mockReturnValueOnce(
+      queryResult([
+        { video: videoRow({ id: '7a3f2c8e-0000-4000-8000-00000000000a' }) },
+        { video: videoRow({ id: '7a3f2c8e-0000-4000-8000-00000000000b' }) },
+      ]),
+    );
+
+    const page = await service.list(TEST_USER, listQuery({ limit: 1 }));
+
+    expect(page.videos).toHaveLength(1);
+    expect(page.nextCursor).not.toBeNull();
+  });
+
+  it('reports the last page by answering with no cursor', async () => {
+    const { service, db } = build();
+    db.select.mockReturnValueOnce(queryResult([{ video: videoRow() }]));
+
+    const page = await service.list(TEST_USER, listQuery({ limit: 24 }));
+
+    expect(page.nextCursor).toBeNull();
   });
 });
 

@@ -10,6 +10,7 @@ const profile = (overrides: Partial<UserProfileRow> = {}): UserProfileRow =>
     role: null,
     workspaceName: null,
     defaultVisibility: 'private',
+    transcriptsEnabled: true,
     onboardingCompletedAt: null,
     videoCount: 0,
     storageBytes: 0,

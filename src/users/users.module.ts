@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AiModule } from '../ai/ai.module';
 import { MeController } from './me.controller';
 import { UsersService } from './users.service';
 
@@ -6,8 +7,15 @@ import { UsersService } from './users.service';
  * `AuthModule` and `RateLimitModule` are both `@Global()`, so the guards this
  * controller uses need no import here. `DRIZZLE` comes from the global
  * `DatabaseModule`.
+ *
+ * `AiModule` is imported for one boolean — whether a provider is configured —
+ * which `GET /me` reports as `aiEnabled`. It is on `/me` rather than on a
+ * capabilities endpoint of its own because the web app already fetches this on
+ * every protected render, and one more field is free where one more request is
+ * not (§2.3).
  */
 @Module({
+  imports: [AiModule],
   controllers: [MeController],
   providers: [UsersService],
   exports: [UsersService],
