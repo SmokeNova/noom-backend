@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { and, desc, eq, ilike, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { SessionUser } from '../auth/auth.service';
+import { hashPassword } from '../auth/password';
 import { QUOTAS } from '../common/constants/quotas';
 import { generateSlug, generateVideoId } from '../common/ids';
 import { DRIZZLE, type Database } from '../db/database.module';
@@ -23,6 +24,7 @@ import {
 import type { StorageProvider } from '../storage/storage.port';
 import type { CreateVideoInput } from './dto/create-video.dto';
 import type { ListVideosQuery } from './dto/list-videos.dto';
+import type { UpdateVideoInput } from './dto/update-video.dto';
 import { toVideoResponse, type VideoResponse, type VideoRow } from './video.response';
 
 export interface VideoListPage {
@@ -191,6 +193,61 @@ export class VideosService {
   }
 
   /**
+   * The video behind a public slug, or null.
+   *
+   * Deliberately returns the row and decides nothing: **who may see it is
+   * `VideoAccessGuard`'s question**, and a lookup that quietly filtered by
+   * visibility would be a second, weaker copy of the §9.4 truth table living
+   * somewhere nobody thinks to check.
+   */
+  async findBySlug(slug: string): Promise<VideoRow | null> {
+    const [row] = await this.db.select().from(videos).where(eq(videos.slug, slug)).limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * The owner's edits (§16 `PATCH /videos/:id`) — title, description, and the
+   * whole of the sharing model (§9.1).
+   *
+   * The password is the one field that is not stored as it arrives: it is
+   * hashed, and **any** change to it (set, replace or clear) bumps
+   * `passwordVersion`, which invalidates every access cookie already issued.
+   * Clearing has to bump it too — otherwise "remove the password" would leave
+   * yesterday's cookie as a perfectly good key to a video whose lock was
+   * supposed to be gone.
+   */
+  async update(
+    user: SessionUser,
+    videoId: string,
+    input: UpdateVideoInput,
+  ): Promise<VideoResponse> {
+    const row = await this.requireOwned(user, videoId);
+
+    const patch: Partial<typeof videos.$inferInsert> = { updatedAt: new Date() };
+    if (input.title !== undefined) patch.title = input.title;
+    if (input.description !== undefined) patch.description = input.description || null;
+    if (input.visibility !== undefined) patch.visibility = input.visibility;
+    if (input.allowComments !== undefined) patch.allowComments = input.allowComments;
+    if (input.allowDownload !== undefined) patch.allowDownload = input.allowDownload;
+    if (input.expiresAt !== undefined) {
+      patch.expiresAt = input.expiresAt === null ? null : new Date(input.expiresAt);
+    }
+    if (input.password !== undefined) {
+      patch.passwordHash = input.password === null ? null : await hashPassword(input.password);
+      patch.passwordVersion = row.passwordVersion + 1;
+    }
+
+    const [updated] = await this.db
+      .update(videos)
+      .set(patch)
+      .where(eq(videos.id, videoId))
+      .returning();
+
+    const [response] = await this.withThumbnails([updated]);
+    return { ...response, playbackUrl: await this.signPlayback(updated) };
+  }
+
+  /**
    * Presigned GET for the source object, or null when there is nothing to play.
    *
    * `ready` is the only status with a complete object behind it: a `draft` has
@@ -202,8 +259,13 @@ export class VideosService {
    * The TTL is the shorter of the two for a `restricted` video: the URL is a
    * bearer token, so the more selective the audience the less time it should
    * stay useful if it escapes (§15.1).
+   *
+   * Public because the watch path signs the same URL for a viewer who has
+   * already been through `VideoAccessGuard`. One implementation, so a change to
+   * the TTL policy cannot apply to the owner and miss the audience it was
+   * written for — this method decides *how* to sign, never *whether* to.
    */
-  private async signPlayback(row: VideoRow): Promise<string | null> {
+  async signPlayback(row: VideoRow): Promise<string | null> {
     if (row.status !== 'ready') return null;
     const ttl =
       row.visibility === 'restricted' ? PLAYBACK_URL_TTL_RESTRICTED_SEC : PLAYBACK_URL_TTL_SEC;

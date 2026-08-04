@@ -91,6 +91,7 @@ describe('Noom API (e2e)', () => {
       .useValue({
         ping: vi.fn().mockResolvedValue(undefined),
         head: vi.fn().mockResolvedValue(null),
+        signGetUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}`)),
       })
       .overrideProvider(AUTH_INSTANCE)
       .useValue({
@@ -428,6 +429,229 @@ describe('Noom API (e2e)', () => {
     it('401s before it even considers the operator list', async () => {
       getSession.mockResolvedValueOnce(null);
       await withProxy('/system/storage').expect(401);
+    });
+  });
+
+  /**
+   * Phases 3–5: the viewer-facing surface, through the real guard stack.
+   *
+   * The decisions themselves live in `sharing/access-result.spec.ts`; what these
+   * pin is that the guard is actually *on* these routes and that each denial
+   * arrives as the status code the web app branches on.
+   */
+  describe('watch, sharing, comments and views', () => {
+    const SLUG = 'slug0000000000000000aa';
+    const VIDEO_ID = '7a3f2c8e-0000-4000-8000-000000000001';
+
+    const get = (path: string) => request(server()).get(path).set('x-proxy-secret', PROXY_SECRET);
+    const post = (path: string) => request(server()).post(path).set('x-proxy-secret', PROXY_SECRET);
+
+    /** Enough of a `videos` row for the guard and the watch response. */
+    const readyVideo = (over: Record<string, unknown> = {}) => ({
+      id: VIDEO_ID,
+      slug: SLUG,
+      ownerId: 'user_1',
+      folderId: null,
+      title: 'Sprint demo',
+      description: null,
+      status: 'ready',
+      visibility: 'link',
+      passwordHash: null,
+      passwordVersion: 0,
+      allowComments: true,
+      allowDownload: false,
+      expiresAt: null,
+      storageKey: `videos/${VIDEO_ID}/source.mp4`,
+      thumbnailKey: null,
+      uploadId: null,
+      mimeType: 'video/mp4',
+      sizeBytes: 1024,
+      durationMs: 42_000,
+      width: 1920,
+      height: 1080,
+      recordingMode: 'screen',
+      hasAudio: true,
+      transcriptStatus: 'none',
+      summary: null,
+      aiTitleSuggested: null,
+      viewCount: 0,
+      uniqueViewCount: 0,
+      commentCount: 0,
+      createdAt: new Date('2026-08-04T00:00:00Z'),
+      updatedAt: new Date('2026-08-04T00:00:00Z'),
+      deletedAt: null,
+      ...over,
+    });
+
+    it('serves a link video to an anonymous visitor', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(queryResult([readyVideo()])); // the guard's lookup
+      db.select.mockReturnValueOnce(queryResult([{ name: 'Maya Kern', displayName: null }]));
+
+      const res = await get(`/watch/${SLUG}`).expect(200);
+
+      expect(res.body).toMatchObject({
+        slug: SLUG,
+        owner: { name: 'Maya Kern', initials: 'MK' },
+        role: 'viewer',
+        // Anonymous: may watch, may not post.
+        canComment: false,
+      });
+      expect(res.body.playbackUrl).toContain(`videos/${VIDEO_ID}/source.mp4`);
+    });
+
+    it('never sends the owner-only fields to a viewer', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
+      db.select.mockReturnValueOnce(queryResult([{ name: 'Maya Kern', displayName: null }]));
+
+      const res = await get(`/watch/${SLUG}`).expect(200);
+
+      expect(res.body).not.toHaveProperty('sizeBytes');
+      expect(res.body).not.toHaveProperty('hasPassword');
+      expect(res.body).not.toHaveProperty('expiresAt');
+      expect(res.body).not.toHaveProperty('uniqueViewCount');
+    });
+
+    it('404s an unknown slug', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(queryResult([]));
+
+      const res = await get('/watch/nosuchslug000000000aa').expect(404);
+      expect(res.body).toMatchObject({ error: 'video_not_found' });
+    });
+
+    it('asks an anonymous visitor to sign in for a restricted video', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(queryResult([readyVideo({ visibility: 'restricted' })]));
+
+      const res = await get(`/watch/${SLUG}`).expect(401);
+      expect(res.body).toMatchObject({ error: 'auth_required' });
+    });
+
+    it('demands the password on a protected video, with a code the page branches on', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(queryResult([readyVideo({ passwordHash: '$argon2id$x' })]));
+
+      const res = await get(`/watch/${SLUG}`).expect(403);
+      expect(res.body).toMatchObject({ error: 'password_required' });
+    });
+
+    it('answers 410 for an expired link', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(
+        queryResult([readyVideo({ expiresAt: new Date('2020-01-01T00:00:00Z') })]),
+      );
+
+      await get(`/watch/${SLUG}`).expect(410);
+    });
+
+    it('is not reachable around the proxy, like everything else', async () => {
+      await request(server()).get(`/watch/${SLUG}`).expect(403);
+    });
+
+    /**
+     * The tightest limit in the project (§14.2), and the only endpoint where
+     * guessing a secret costs an attacker nothing but a request.
+     */
+    it('limits password attempts to five per IP and video', async () => {
+      const attempt = () =>
+        post(`/watch/${SLUG}/password`)
+          .set('x-real-ip', '203.0.113.55')
+          .send({ password: 'wrong-guess' });
+
+      for (let i = 0; i < 5; i++) {
+        db.select.mockReturnValueOnce(queryResult([readyVideo({ passwordHash: '$argon2id$x' })]));
+        await attempt().expect(401);
+      }
+
+      const res = await attempt().expect(429);
+      expect(res.body).toMatchObject({ error: 'rate_limited' });
+    });
+
+    it('404s a password submitted to a video that has none', async () => {
+      // Same answer as an unknown slug: a caller who cannot watch it should not
+      // learn whether it exists or whether it is locked.
+      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
+
+      await post(`/watch/${SLUG}/password`)
+        .set('x-real-ip', '203.0.113.56')
+        .send({ password: 'anything' })
+        .expect(404);
+    });
+
+    it('refuses an anonymous comment', async () => {
+      getSession.mockResolvedValueOnce(null);
+      await post(`/watch/${SLUG}/comments`).send({ body: 'hello' }).expect(401);
+    });
+
+    it('rejects a comment over the length cap', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
+
+      await post(`/watch/${SLUG}/comments`)
+        .send({ body: 'x'.repeat(2001) })
+        .expect(400);
+    });
+
+    it('rejects an unknown key on a comment', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
+
+      await post(`/watch/${SLUG}/comments`).send({ body: 'hello', authorId: 'user_9' }).expect(400);
+    });
+
+    it('opens a view session for an anonymous viewer and sets the anon cookie', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(queryResult([readyVideo()])); // guard
+      db.select.mockReturnValueOnce(queryResult([])); // nothing in 24 h
+      db.select.mockReturnValueOnce(queryResult([])); // never watched
+      db.insert.mockReturnValueOnce(queryResult([{ id: 'a1111111-2222-4333-8444-555555555555' }]));
+
+      const res = await post(`/watch/${SLUG}/views`).expect(201);
+
+      expect(res.body.viewSessionId).toBeTruthy();
+      expect([res.headers['set-cookie']].flat().join(';')).toContain('noom_anon=');
+    });
+
+    it('does not count the owner watching their own video', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
+
+      const res = await post(`/watch/${SLUG}/views`).expect(201);
+      expect(res.body).toEqual({ viewSessionId: null });
+    });
+
+    it('401s analytics for anyone not signed in', async () => {
+      getSession.mockResolvedValueOnce(null);
+      await get(`/videos/${VIDEO_ID}/analytics`).expect(401);
+    });
+
+    it('rejects a PATCH password under the minimum length', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+
+      await request(server())
+        .patch(`/videos/${VIDEO_ID}`)
+        .set('x-proxy-secret', PROXY_SECRET)
+        .send({ password: 'short' })
+        .expect(400);
+    });
+
+    it('rejects a PATCH trying to set a column the governor owns', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+
+      await request(server())
+        .patch(`/videos/${VIDEO_ID}`)
+        .set('x-proxy-secret', PROXY_SECRET)
+        .send({ status: 'ready' })
+        .expect(400);
+    });
+
+    it('404s an invite claim for a video that is not there', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      db.select.mockReturnValueOnce(queryResult([]));
+
+      await post(`/watch/${SLUG}/invite`).send({ token: 'invite0000000000000abc' }).expect(404);
     });
   });
 

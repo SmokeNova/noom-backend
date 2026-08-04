@@ -36,7 +36,22 @@ export interface VideoResponse {
    * playback is actually about to happen, so that is where it is signed.
    */
   playbackUrl: string | null;
+  /**
+   * The sharing settings the owner's share sheet renders (§9.1). Only ever sent
+   * on an owner-scoped read — `WatchResponse` is what a viewer gets, and it
+   * carries the two flags that change what *they* may do and nothing else.
+   */
+  allowComments: boolean;
+  allowDownload: boolean;
+  expiresAt: string | null;
+  /**
+   * Whether a password is set — never the hash, and never the password. The
+   * share sheet needs to render a toggle, which is one bit, and one bit is all
+   * that leaves this process.
+   */
+  hasPassword: boolean;
   viewCount: number;
+  uniqueViewCount: number;
   commentCount: number;
   folderId: string | null;
   createdAt: string;
@@ -64,7 +79,12 @@ export function toVideoResponse(
     hasAudio: row.hasAudio,
     thumbnailUrl,
     playbackUrl,
+    allowComments: row.allowComments,
+    allowDownload: row.allowDownload,
+    expiresAt: row.expiresAt?.toISOString() ?? null,
+    hasPassword: row.passwordHash !== null,
     viewCount: row.viewCount,
+    uniqueViewCount: row.uniqueViewCount,
     commentCount: row.commentCount,
     folderId: row.folderId,
     createdAt: row.createdAt.toISOString(),

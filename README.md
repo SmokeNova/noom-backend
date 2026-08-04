@@ -7,13 +7,15 @@ The frontend lives in a separate repository (`noom-frontend`, Next.js 16). The f
 architecture spec is `IMPLEMENTATION_PLAN.md`, one directory up — section numbers referenced
 throughout this repo (`§2.6.4`, `§14.1`, …) point there.
 
-**Status: Phases 0–2 complete.** Config, database schema, auth, object storage, rate limiting and
+**Status: Phases 0–5 complete.** Config, database schema, auth, object storage, rate limiting and
 the cross-cutting layer are in place and tested; sign-up creates a `user_profile` row and `GET /me`
-answers with the user, their onboarding state and their quota usage; and **recordings now upload**
-— draft creation, multipart upload straight from the browser to B2, `HeadObject` verification, the
-owner's library, and the [storage governor](#the-storage-governor) that keeps all of it inside a
-free tier. Sharing, comments, views, transcripts and folders are not built yet — see
-[Roadmap](#roadmap).
+answers with the user, their onboarding state and their quota usage; **recordings upload** — draft
+creation, multipart upload straight from the browser to B2, `HeadObject` verification, the owner's
+library, and the [storage governor](#the-storage-governor) that keeps all of it inside a free tier;
+and a shared link now **plays, is access-controlled, and collects comments and views** —
+[`VideoAccessGuard`](#videoaccessguard--the-one-place-access-is-decided), per-recipient invite
+links, password protection, timestamped threads with reactions, and owner analytics. Transcripts
+and folders are not built yet — see [Roadmap](#roadmap).
 
 ---
 
@@ -192,18 +194,97 @@ To watch it refuse an upload, set `GLOBAL_STORAGE_BUDGET_BYTES` to a few MB and 
 answers 507 and nothing is uploaded. `POST /system/storage/uploads {"enabled": false}` does the
 same thing by hand for whoever is listed in `ADMIN_USER_IDS`.
 
+### `VideoAccessGuard` — the one place access is decided
+
+§9.4 calls this the single most security-sensitive piece of code in the project, and the shape of
+this module follows from taking that literally: the truth table is a **pure function**
+(`sharing/access-result.ts`), the guard is the only thing that calls it, and every slug-addressed
+route in the codebase wears the guard. Comments and views contain no access logic at all — they
+receive the row and the role the guard already resolved.
+
+```
+                    deleted or not `ready`  ─────────────────► 404
+              you are the owner  ──────────────────────────────► ALLOW owner
+  private ────────────────────────────────────────────────────► 404
+  restricted ── no session ────────────────────────────────────► 401  (sign in)
+             └─ session, no claimed grant ────────────────────► 404
+  link ──────── past `expiresAt` ─────────────────────────────► 410
+             └─ password set, no valid cookie ────────────────► 403  password_required
+                                                               ► ALLOW commenter | viewer
+```
+
+Three things worth knowing before touching it:
+
+- **`private`, "no grant" and "no such slug" are the same 404, byte for byte.** A 403 confirms the
+  video exists, which turns a watch URL into an oracle for enumerating other people's libraries.
+- **Expiry is checked _after_ the visibility denials, which is a deliberate reordering of §9.4's
+  pseudocode.** As written, an expired `private` video answers `expired` while a live one answers
+  `not_found` — and the difference confirms the slug is real to someone who is not allowed to know.
+  Every allow/deny outcome is otherwise identical; only the leak is gone.
+- **The password cookie is an HMAC of `videoId + passwordVersion`, never the password.** Setting,
+  changing _or clearing_ a password bumps the version, which revokes every cookie already handed
+  out — clearing has to bump it too, or "remove the password" would leave yesterday's cookie as a
+  perfectly good key.
+
+### Email invites, without email
+
+§9.3 originally resolved a share grant against the recipient's email address on sign-in, and
+carried its own 2026-08-01 amendment saying that must not ship: with verification switched off
+(§7.2.1), `user.email` is self-asserted, so anyone could register `someone-else@company.com` and
+claim every grant issued to it. The amendment named two unblocks and said Phase 4 had to pick one.
+
+**We picked per-recipient invite tokens.** A grant is minted with 22 characters of the same
+randomness a slug uses, delivered by the owner over whatever channel they like, and **bound to the
+first signed-in account that opens it**. Access is then decided by `user_id`, never by `email` —
+the address survives only as a label on the owner's access list, so an unverified one grants
+nothing. The other option, a transactional email provider, needs a domain this project does not
+have.
+
+The redemption happens **server-side, in the render that is about to decide access** (the web app's
+`/v/[slug]`), and the ordering is the whole feature: the first visit is precisely the visit where
+the viewer holds no grant, so anything that claimed the token after the page had rendered could
+never work for the case it exists for.
+
+`POST /videos/:id/access` is idempotent per address — asking twice for the same person hands back
+the same link, because two live tokens for one recipient is two things to revoke and one of them
+gets forgotten.
+
+### Comments and views
+
+| Route                             | Notes                                                                                      |
+| --------------------------------- | ------------------------------------------------------------------------------------------ |
+| `GET/POST /watch/:slug/comments`  | Polled at 15 s (§10.4). Two levels only; a reply to a reply is a 400                       |
+| `PATCH/DELETE .../comments/:id`   | Author edits for 15 minutes; author **or** the video's owner deletes                       |
+| `PUT/DELETE .../reactions/:emoji` | Six emoji, whitelisted server-side. Idempotent via the composite primary key               |
+| `POST /watch/:slug/views`         | Opens a session. Answers `{ viewSessionId: null }` for the owner — their views never count |
+| `POST /views/:id/heartbeat`       | Every 15 s, and once more via `sendBeacon` on unload. Moves counters with `GREATEST` only  |
+| `GET /videos/:id/analytics`       | Owner only: plays, unique viewers, mean watch-through, named viewers, a retention curve    |
+
+Two asymmetries in there are deliberate. **An owner may delete a comment but not edit one** —
+deleting something from your own video is moderation, rewriting it under someone else's name and
+avatar is not. And **a "view" is a row per viewer per day, not per play**: a page refreshed four
+times is one person who watched, and counting it as four would make the library a measure of how
+often somebody hit reload.
+
+**No raw IP is ever stored.** View rows carry `sha256(ip + salt + today)`, which is enough to spot
+one address opening fifty sessions and useless the day after.
+
 ### Deliberate deviations from the plan
 
-| Plan says                                            | We do                                                     | Why                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cloudflare R2                                        | **Backblaze B2**                                          | R2 requires a card on file and has no spend cap — crossing 10 GB bills you. B2 needs no card and enforces **daily dollar caps**, returning `403 cap_exceeded` instead of a charge. Same 10 GB free storage. The cost: egress is 3× stored bytes/month (~24 GB at our budget) rather than unlimited (§2.7). |
-| Drizzle `neon-http` driver                           | **`pg` (node-postgres)**                                  | The storage governor's admission gate needs a real interactive transaction (`SELECT … FOR UPDATE` on `app_state`, then conditional writes). `neon-http` is one statement per round trip and cannot express that. Point `DATABASE_URL` at Neon's **pooled** endpoint.                                       |
-| Nightly reconcile via Cloudflare GraphQL Analytics   | **`ListObjectsV2` sum** (`StorageProvider.bucketUsage()`) | B2 has no equivalent analytics API. Summing object sizes is provider-agnostic, needs no extra credential, and costs one Class C transaction per 1000 objects.                                                                                                                                              |
-| pnpm monorepo with `packages/db` + `packages/shared` | **Two standalone repos**                                  | Frontend and backend are separate repositories here. Shared constants (`QUOTAS`, `RECORDING`) live in `src/common/constants/` and are mirrored on the frontend; that duplication is the price of the split, and `quotas.spec.ts` asserts the arithmetic so a drift shows up as a failing test.             |
-| `@better-auth/cli generate` for the auth tables      | **A parity test** (`src/db/schema/auth.spec.ts`)          | The CLI loads a module-level `auth` export; ours is a `createAuth(db, env)` factory. The test compares our Drizzle tables against Better Auth's own `getAuthTables()` on every CI run, which beats remembering to re-run a generator after an upgrade.                                                     |
-| Google OAuth sign-in                                 | **Email + password only**                                 | Requirements changed. Removes the Google Cloud project, the consent screen, the redirect-URI registration and the account-linking attack surface entirely; adds the obligation to store passwords correctly, which `src/auth/password.ts` discharges with Argon2id.                                        |
-| Class-validator `ValidationPipe` alongside Zod       | **Zod only**                                              | Running both breaks `createZodDto` classes — `ValidationPipe` sees no decorator metadata and, with `whitelist: true`, strips every property. Use `.strict()` on request schemas for the same effect.                                                                                                       |
-| Vercel serverless function for the API               | **Render free web service**                               | Requirements changed. A long-lived process removes the serverless workarounds (module-scope caching, `max: 1` pool, no background work, a 10 s function ceiling) in exchange for one that is easy to fix: the free instance sleeps after 15 idle minutes, so an external pinger keeps it awake (§2.3).     |
+| Plan says                                            | We do                                                     | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Cloudflare R2                                        | **Backblaze B2**                                          | R2 requires a card on file and has no spend cap — crossing 10 GB bills you. B2 needs no card and enforces **daily dollar caps**, returning `403 cap_exceeded` instead of a charge. Same 10 GB free storage. The cost: egress is 3× stored bytes/month (~24 GB at our budget) rather than unlimited (§2.7).                                                                                                                                                                                 |
+| Drizzle `neon-http` driver                           | **`pg` (node-postgres)**                                  | The storage governor's admission gate needs a real interactive transaction (`SELECT … FOR UPDATE` on `app_state`, then conditional writes). `neon-http` is one statement per round trip and cannot express that. Point `DATABASE_URL` at Neon's **pooled** endpoint.                                                                                                                                                                                                                       |
+| Nightly reconcile via Cloudflare GraphQL Analytics   | **`ListObjectsV2` sum** (`StorageProvider.bucketUsage()`) | B2 has no equivalent analytics API. Summing object sizes is provider-agnostic, needs no extra credential, and costs one Class C transaction per 1000 objects.                                                                                                                                                                                                                                                                                                                              |
+| pnpm monorepo with `packages/db` + `packages/shared` | **Two standalone repos**                                  | Frontend and backend are separate repositories here. Shared constants (`QUOTAS`, `RECORDING`) live in `src/common/constants/` and are mirrored on the frontend; that duplication is the price of the split, and `quotas.spec.ts` asserts the arithmetic so a drift shows up as a failing test.                                                                                                                                                                                             |
+| `@better-auth/cli generate` for the auth tables      | **A parity test** (`src/db/schema/auth.spec.ts`)          | The CLI loads a module-level `auth` export; ours is a `createAuth(db, env)` factory. The test compares our Drizzle tables against Better Auth's own `getAuthTables()` on every CI run, which beats remembering to re-run a generator after an upgrade.                                                                                                                                                                                                                                     |
+| Google OAuth sign-in                                 | **Email + password only**                                 | Requirements changed. Removes the Google Cloud project, the consent screen, the redirect-URI registration and the account-linking attack surface entirely; adds the obligation to store passwords correctly, which `src/auth/password.ts` discharges with Argon2id.                                                                                                                                                                                                                        |
+| Class-validator `ValidationPipe` alongside Zod       | **Zod only**                                              | Running both breaks `createZodDto` classes — `ValidationPipe` sees no decorator metadata and, with `whitelist: true`, strips every property. Use `.strict()` on request schemas for the same effect.                                                                                                                                                                                                                                                                                       |
+| Vercel serverless function for the API               | **Render free web service**                               | Requirements changed. A long-lived process removes the serverless workarounds (module-scope caching, `max: 1` pool, no background work, a 10 s function ceiling) in exchange for one that is easy to fix: the free instance sleeps after 15 idle minutes, so an external pinger keeps it awake (§2.3).                                                                                                                                                                                     |
+| §16's `/videos/:slug` for the viewer surface         | **`/watch/:slug`**                                        | The owner's routes are `/videos/:id` behind a `ParseUUIDPipe`, and Nest matches the first pattern that fits — `/videos/<slug>` matches `videos/:id`, the pipe rejects it, and no later declaration is tried. Sharing one segment would mean dropping the pipe and dispatching on the shape of the string, putting the owner's read and a stranger's read behind one clever branch. A separate prefix also puts `VideoAccessGuard` on a whole controller instead of on individual handlers. |
+| §16's `/comments/:id` for edit, delete and reactions | **All comment routes under `/watch/:slug/comments`**      | A bare `/comments/:id` carries no video in its path, so each handler would have to load the comment, find its video and re-run §9.4 by hand — four more places for the truth table to drift. With the slug in the route the guard runs first, every time, and every lookup is scoped to the video it let the caller in to.                                                                                                                                                                 |
+| §9.3's email-addressed access grants                 | **Per-recipient invite tokens**                           | The plan's own 2026-08-01 amendment blocked the original design and named two unblocks. Email verification needs a domain; a token needs nothing, and is a stronger credential than an address we cannot verify. See [Email invites, without email](#email-invites-without-email).                                                                                                                                                                                                         |
+| §9.4's expiry check before the visibility switch     | **After it**                                              | As written, an expired `private` video answers `expired` where a live one answers `not_found`, and the difference confirms the slug exists to someone the plan's own next paragraph says must learn nothing. Same allow/deny outcomes, one less oracle.                                                                                                                                                                                                                                    |
 
 ---
 
@@ -225,8 +306,11 @@ src/
 ├─ users/                  GET /me, onboarding completion, the user_profile row
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
 ├─ governor/               The global byte ledger, admission gate and kill switch (§2.6.4)
-├─ videos/                 Draft creation, the owner's library, soft delete
+├─ videos/                 Draft creation, the owner's library, PATCH, soft delete
 ├─ upload/                 Multipart lifecycle — init, part-urls, complete, abort, thumbnail
+├─ sharing/                VideoAccessGuard (§9.4), invite tokens, passwords, /watch/:slug
+├─ comments/               Timestamped threads, one level of replies, six reactions
+├─ views/                  View sessions, heartbeats, the owner's analytics
 ├─ jobs/                   @nestjs/schedule — the 6-hourly sweeper and the reconcile
 ├─ system/                 GET/POST /system/storage — operator view and manual kill switch
 ├─ ratelimit/              in-process sliding window, @RateLimit decorator, guard
@@ -234,8 +318,8 @@ src/
 └─ health/                 GET /health (real probes) + GET /health/live (no dependencies)
 ```
 
-The remaining feature modules (`comments/`, `views/`, `sharing/`, `transcripts/`, `folders/`) join
-`src/` as each phase below is built.
+The remaining feature modules (`transcripts/`, `folders/`) join `src/` as each phase below is
+built.
 
 ### Codebase map
 
@@ -556,6 +640,31 @@ Two things that cost real time and are worth not rediscovering:
 - **Its raw setup queries are schema-qualified**, so that if `search_path` is ever wrong again the
   suite fails rather than truncating the real `videos` table.
 
+### Phases 3–5, verified end to end
+
+The whole viewer surface was driven against live Neon and the real B2 bucket, twice — once with
+`curl` against the API, and once through the web app in headless Chromium:
+
+- **A real recording, played back for real.** Recorded with Chromium's fake media devices, remuxed,
+  uploaded in parts, then opened on `/v/:slug` in a fresh anonymous context: it played, `duration`
+  came back finite (which is the remux holding), and a seek to 3 s landed there. That is §20's
+  Phase 3 acceptance criterion.
+- **The view was counted once and the owner's was not.** After that play the owner's analytics read
+  one play, one unique viewer, one anonymous viewer, 46% mean watch-through — and a reload inside
+  the dedupe window left it at one play.
+- **Every §9.4 path, in a browser.** A link video open to anonymous visitors; a password on it
+  turning that into a gate that refused a wrong password and accepted the right one; changing the
+  password locking the same browser out again; clearing it letting them back in; an expiry
+  answering 410 for a viewer while the owner still got in; `restricted` answering 401 to a signed-out
+  visitor and a byte-identical 404 to a signed-in one with no grant; an invite link letting exactly
+  one account in and answering 409 to the second; and the embed route refusing all of it.
+- **Comments, both ways.** A viewer posted a timestamped comment, the owner saw it and replied, the
+  reply nested one level, a reaction stuck, and an emoji off the whitelist was refused with a 400.
+
+Zero console errors in any of it. The Playwright script is throwaway (Playwright is deliberately
+not a dependency of either repo) — re-create it in a scratch directory rather than looking for it
+here.
+
 The Phase 2 routes were also driven by hand against the live Neon project and the real B2 bucket:
 sign up → create draft → init → mint part URLs → PUT three parts straight at the bucket → upload a
 poster → complete → confirm the library, the presigned thumbnail and `/me`'s usage → delete →
@@ -662,6 +771,14 @@ concurrency bounded.
 - **B2 egress is finite** (3× stored bytes/month, ~24 GB at an 8 GiB budget ≈ 250 plays of a 95 MB
   video). R2's unconditional free egress is genuinely better; the daily hard cap is what bought
   billing safety instead.
+- **A comment thread has no moderation beyond delete.** The author or the video's owner can remove
+  one, and that is the whole of it — no reporting, no rate limit beyond §14.2's 10 per 5 minutes,
+  no filtering. Adequate while sign-up is not public; see the allowlist note below, which is the
+  same control.
+- **Analytics are as honest as the browser reporting them.** `watchedMs` and `positionMs` arrive
+  from the player, and while the session is verified against the caller's identity and every
+  counter moves by `GREATEST`, a viewer who wants to inflate their own watch time on a video they
+  are already allowed to see can. The consequence is bounded to the owner's own numbers.
 - **Signup will need an allowlist or invite code** before this is public. A video host with no
   moderation is an obvious target, and the allowlist is a storage control as much as an abuse
   control — it makes the set of principals who can cause a write enumerable (§14.3).
@@ -682,9 +799,14 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
       and reconcile, and the storage governor built in from the first upload rather than
       retrofitted. The recorder, OPFS buffering, the remux/poster step and the upload UI are the
       web app's half and live in `noom-frontend`.
-- [ ] **Phase 3 — Playback.** Presigned GETs, seeking correct in Chrome/Firefox/Safari.
-- [ ] **Phase 4 — Sharing.** `VideoAccessGuard`, password protection, email grants, embeds.
-- [ ] **Phase 5 — Comments & views.** Timestamped threads, reactions, view sessions, analytics.
+- [x] **Phase 3 — Playback.** Presigned GETs on the owner's read and on `/watch/:slug`, a real
+      `<video>` with a custom scrubber, and seeking that lands where it was asked to — verified in
+      Chromium against a recording made, uploaded and played back in the same run.
+- [x] **Phase 4 — Sharing.** `VideoAccessGuard` with §9.4's truth table under test, password
+      protection, per-recipient invite links in place of the email grants the plan had to block,
+      expiry, and an embed route.
+- [x] **Phase 5 — Comments & views.** Timestamped threads with one level of replies, six
+      reactions, view sessions with a 24-hour dedupe window, heartbeats, and the owner's analytics.
 - [ ] **Phase 6 — Folders & library.** Tree, search, sort, pagination, quota meter.
 - [ ] **Phase 7 — AI.** Puter.js transcription, chapters, transcript search.
 - [ ] **Phase 8 — Hardening.** In-process scheduled jobs, CSP, error states, accessibility, docs.
