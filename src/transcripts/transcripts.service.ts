@@ -277,7 +277,14 @@ export class TranscriptsService {
       );
     } catch (error) {
       const code = error instanceof TranscriptionError ? error.code : 'provider_error';
-      this.logger.warn(`Transcript failed for ${video.id}: ${code}`);
+      /**
+       * The message is logged as well as the code, because `provider_error` is
+       * the bucket everything unrecognised falls into — without the message an
+       * operator can see that generation failed and nothing about why.
+       */
+      this.logger.warn(
+        `Transcript failed for ${video.id}: ${code} — ${error instanceof Error ? error.message : String(error)}`,
+      );
       await this.fail(video.id, code);
     } finally {
       this.inFlight -= 1;

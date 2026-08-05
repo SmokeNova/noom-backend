@@ -43,6 +43,13 @@
       "when": 1785873428931,
       "tag": "0005_folders_root_uniqueness_and_transcript_state",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1785877859665,
+      "tag": "0006_transcript_generated_by_set_null",
+      "breakpoints": true
     }
   ]
 }

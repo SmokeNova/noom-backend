@@ -27,6 +27,22 @@ export const transcripts = pgTable('transcripts', {
   segments: jsonb('segments').$type<TranscriptSegment[]>().notNull(),
   chapters: jsonb('chapters').$type<Chapter[]>(),
   model: varchar('model', { length: 60 }),
-  generatedBy: text('generated_by').references(() => user.id),
+  /**
+   * Who asked for this transcript — provenance, not ownership.
+   *
+   * **`set null`, and the omission of it was a real bug.** §5.8 declares this
+   * reference with no `onDelete`, which means `NO ACTION`: Postgres then refuses
+   * to delete a `user` row while any transcript still names them, so deleting an
+   * account failed outright the moment that account had generated one. Nothing
+   * caught it before Phase 7 because nothing had ever written the column.
+   *
+   * Cascading would be wrong here in a subtler way than it looks. The transcript
+   * belongs to the *video*, which cascades from its owner already; tying its
+   * existence to the person who pressed the button as well would mean a
+   * transcript could outlive its video or die before it, depending on which
+   * foreign key ran first. Nulling records exactly what is true afterwards —
+   * this transcript exists, and the account that generated it is gone.
+   */
+  generatedBy: text('generated_by').references(() => user.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

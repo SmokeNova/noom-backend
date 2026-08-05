@@ -34,6 +34,23 @@ export type Database = NodePgDatabase<typeof schema>;
  * which is also why the keep-alive pinger hits `/health/live` and not `/health`
  * (§2.3). Do not add a pool-level keep-alive query here.
  *
+ * **`connectionTimeoutMillis` has to outlast a Neon cold start**, and that is
+ * the one number here that was wrong. Suspending after 5 idle minutes is the
+ * flip side of the paragraph above: the first connection afterwards has to wait
+ * for the compute to boot, which was measured at **~27 s** on this project's
+ * free-tier instance. At the previous 10 s the pool gave up *before the wake
+ * finished* — so the request 500'd, and worse, the next attempt started the
+ * whole wake again rather than joining the one already in flight. A quiet
+ * database therefore answered a burst of retries with a burst of 500s.
+ *
+ * 45 s lets the wake complete. Every caller in front of this one still gives up
+ * sooner (the web app's proxy at 15 s, its server-side client at 10 s), so a
+ * user unlucky enough to be first after an idle period still sees an error —
+ * but the connection they paid for is established by the time they retry,
+ * instead of being thrown away. Making the *first* request survive as well would
+ * mean raising those two ceilings past the platform's own function limit, which
+ * is a trade this project cannot make.
+ *
  * Point `DATABASE_URL` at Neon's **pooled** endpoint (the `-pooler` host).
  * Note for later: PgBouncer in transaction mode is fine with `FOR UPDATE`
  * (a transaction keeps one server connection start to finish) but hostile to
@@ -51,7 +68,9 @@ export type Database = NodePgDatabase<typeof schema>;
           max: 5,
           // Short on purpose: an idle socket keeps Neon's compute from suspending.
           idleTimeoutMillis: 10_000,
-          connectionTimeoutMillis: 10_000,
+          // Long on purpose: a suspended Neon compute takes ~27 s to wake, and
+          // giving up early cancels the wake instead of waiting for it.
+          connectionTimeoutMillis: 45_000,
         }),
     },
     {
