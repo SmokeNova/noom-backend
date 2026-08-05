@@ -319,6 +319,12 @@ one address opening fifty sessions and useless the day after.
 
 ### Profile pictures
 
+> **`npm run db:migrate` first.** Migration `0009` is what renames `avatar_url` to `avatar_key` and
+> adds `avatar_bytes`. Skip it and the symptom is not a missing feature — it is `GET /me` answering
+> **500 for everyone**, because the select names a column that is not there, and `/me` is what every
+> protected layout in the web app awaits. A green build and a green test suite say nothing about
+> whether the database has the columns; this cost a debugging session on 2026-08-06.
+
 One per account, replaced rather than accumulated, and the flow is the recording pipeline in
 miniature: the API is asked _may I, and where_, answers with a presigned PUT, and the browser writes
 straight to the bucket. Bytes never touch this process.
@@ -1126,5 +1132,5 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
       the route and the span rather than a bare stack. - **Profile pictures and the display-name route**, behind the web app's Account card. - **Docs**, which is this file.
 
       The interesting CSP is the web app's, and it is: `noom-frontend` mints a per-request nonce
-          and sends `strict-dynamic`. Nothing renders HTML here (§ architecture point 1), so
-          `contentSecurityPolicy: false` in `bootstrap.ts` stays exactly as it is.
+              and sends `strict-dynamic`. Nothing renders HTML here (§ architecture point 1), so
+              `contentSecurityPolicy: false` in `bootstrap.ts` stays exactly as it is.
