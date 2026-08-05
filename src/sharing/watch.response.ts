@@ -30,6 +30,17 @@ export interface WatchResponse {
   viewCount: number;
   commentCount: number;
 
+  /**
+   * Whether there is a transcript to fetch, and the AI summary if there is one.
+   *
+   * A boolean rather than the status: `generating` and `failed` are the owner's
+   * business, and telling a viewer that a transcript is being made for a video
+   * they are watching is a fact about someone else's activity. The contents come
+   * from `GET /watch/:slug/transcript`, behind the same guard as this response.
+   */
+  hasTranscript: boolean;
+  summary: string | null;
+
   allowDownload: boolean;
   /** The owner's setting. Whether *you* may post is `canComment`. */
   allowComments: boolean;
@@ -64,6 +75,8 @@ export function toWatchResponse(
     owner: { name: owner.name, initials: initialsOf(owner.name) },
     viewCount: row.viewCount,
     commentCount: row.commentCount,
+    hasTranscript: row.transcriptStatus === 'ready',
+    summary: row.transcriptStatus === 'ready' ? row.summary : null,
     allowDownload: row.allowDownload,
     allowComments: row.allowComments,
     canComment: row.allowComments && (role === 'owner' || role === 'commenter'),

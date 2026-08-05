@@ -9,6 +9,7 @@ import { AUTH_INSTANCE } from '../src/auth/auth.constants';
 import { DRIZZLE, PG_POOL } from '../src/db/database.module';
 import { STORAGE_PROVIDER } from '../src/storage/storage.constants';
 import { fakeDatabase, queryResult } from './fake-db';
+import { videoRow } from './fixtures';
 import { E2E_PROXY_SECRET } from './test-env';
 
 /**
@@ -37,11 +38,12 @@ const PROFILE_ROW = {
   displayName: 'Maya Kern',
   avatarUrl: null,
   role: 'Engineer',
-  workspaceName: "Maya's workspace",
   defaultVisibility: 'private',
+  transcriptsEnabled: true,
   onboardingCompletedAt: null,
   videoCount: 0,
   storageBytes: 0,
+  transcriptCount: 0,
   createdAt: new Date('2026-08-02T00:00:00Z'),
 };
 
@@ -92,6 +94,7 @@ describe('Noom API (e2e)', () => {
         ping: vi.fn().mockResolvedValue(undefined),
         head: vi.fn().mockResolvedValue(null),
         signGetUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}`)),
+        signDownloadUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}?dl=1`)),
       })
       .overrideProvider(AUTH_INSTANCE)
       .useValue({
@@ -109,7 +112,13 @@ describe('Noom API (e2e)', () => {
       })
       .compile();
 
-    app = moduleFixture.createNestApplication();
+    /**
+     * `bodyParser: false` because `configureApp` installs them — the same three
+     * the deployed process gets, including the raw-audio exception. Leaving
+     * Nest's defaults on would put a second JSON parser in front of them and
+     * this suite would be testing a stack that ships nowhere.
+     */
+    app = moduleFixture.createNestApplication({ bodyParser: false });
     configureApp(app);
     await app.init();
   });
@@ -652,6 +661,155 @@ describe('Noom API (e2e)', () => {
       db.select.mockReturnValueOnce(queryResult([]));
 
       await post(`/watch/${SLUG}/invite`).send({ token: 'invite0000000000000abc' }).expect(404);
+    });
+  });
+
+  /**
+   * Phase 6 and 7's routes, again through the real stack. What is worth
+   * asserting here rather than in a service spec is everything that is a
+   * property of the *composition*: which guard runs first, that a route exists
+   * at the path the web app calls, and — the one that has no other home — that
+   * `bootstrap.ts` hands the transcript upload a raw-body parser while every
+   * other route still gets JSON.
+   */
+  describe('folders and transcripts', () => {
+    const get = (path: string) => request(server()).get(path).set('x-proxy-secret', PROXY_SECRET);
+    const post = (path: string) => request(server()).post(path).set('x-proxy-secret', PROXY_SECRET);
+
+    const VIDEO_ID = '7a3f2c8e-0000-4000-8000-000000000001';
+    const FOLDER_ID = '11111111-0000-4000-8000-000000000001';
+
+    it('401s the folder tree without a session', async () => {
+      getSession.mockResolvedValueOnce(null);
+      await get('/folders').expect(401);
+    });
+
+    it('is not reachable around the proxy', async () => {
+      await request(server()).get('/folders').expect(403);
+    });
+
+    it('rejects a folder name that is only whitespace', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post('/folders').send({ name: '   ' }).expect(400);
+    });
+
+    it('rejects unknown keys on a folder', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post('/folders').send({ name: 'Work', colour: 'blue' }).expect(400);
+    });
+
+    it('rejects a delete strategy that is not one of the two', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await request(server())
+        .delete(`/folders/${FOLDER_ID}?strategy=burn-it-all`)
+        .set('x-proxy-secret', PROXY_SECRET)
+        .expect(400);
+    });
+
+    it('rejects a sort the library does not offer', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await get('/videos?sort=random').expect(400);
+    });
+
+    it('rejects a folderId that is neither a uuid nor "root"', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await get('/videos?folderId=somewhere').expect(400);
+    });
+
+    /**
+     * The raw-body wiring, seen from outside. A JSON body on this path proves
+     * the audio parser did *not* consume it and the route still refused —
+     * without which the only signal would be an empty `Buffer` deep in a
+     * service.
+     */
+    it('refuses a JSON body on the audio route', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      // No row is queued on purpose: the controller refuses this before any
+      // database read, and a queued one would leak into the next test.
+
+      const res = await post(`/videos/${VIDEO_ID}/transcript`)
+        .send({ text: 'here is a transcript I made earlier' })
+        .expect(400);
+
+      expect(res.body).toMatchObject({ error: 'audio_expected' });
+    });
+
+    /**
+     * The other half of the same wiring: an `audio/*` body reaches the handler
+     * as bytes rather than as `{}`, so the request gets past the controller and
+     * is refused by the service instead.
+     *
+     * The refusal it lands on is `ai_disabled`, because `test-env.ts` deletes
+     * `GENAI_API_KEY`. That is the assertion doing double duty: it proves the
+     * parser ran, and it proves a deployment with no provider answers 503 rather
+     * than 500 — the configuration a fresh clone and CI both have.
+     */
+    it('accepts an audio body and reaches the service’s own refusals', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      db.select.mockReturnValueOnce(queryResult([videoRow()]));
+
+      const res = await post(`/videos/${VIDEO_ID}/transcript`)
+        .set('content-type', 'audio/ogg')
+        .send(Buffer.from('OggS-not-really'))
+        .expect(503);
+
+      expect(res.body).toMatchObject({ error: 'ai_disabled' });
+    });
+
+    it('reports AI as unavailable on /me when no provider is configured', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      seedMeReads();
+
+      const res = await get('/me').expect(200);
+      expect(res.body).toMatchObject({
+        aiEnabled: false,
+        profile: { transcriptsEnabled: true },
+      });
+    });
+
+    it('401s the transcript read without a session', async () => {
+      getSession.mockResolvedValueOnce(null);
+      await get(`/videos/${VIDEO_ID}/transcript`).expect(401);
+    });
+
+    it('rejects a non-uuid video id rather than reaching the database', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await get('/videos/not-a-uuid/transcript').expect(400);
+    });
+
+    it('rejects an ai-metadata body that is not a decision', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await post(`/videos/${VIDEO_ID}/ai-metadata`).send({ title: 'mine now' }).expect(400);
+    });
+
+    /**
+     * A transcript is the recording's contents in another form, so the viewer's
+     * read wears the same `VideoAccessGuard` as the video — otherwise it would
+     * be a way to read a password-protected video without the password.
+     */
+    it('404s a transcript for a slug nobody may see', async () => {
+      getSession.mockResolvedValueOnce(null);
+      db.select.mockReturnValueOnce(queryResult([]));
+
+      await get('/watch/slug0000000000000000aa/transcript').expect(404);
+    });
+
+    it('rejects unknown keys on a preferences write', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await request(server())
+        .patch('/me/preferences')
+        .set('x-proxy-secret', PROXY_SECRET)
+        .send({ transcriptsEnabled: true, plan: 'enterprise' })
+        .expect(400);
+    });
+
+    it('rejects an empty preferences write rather than doing nothing quietly', async () => {
+      getSession.mockResolvedValueOnce({ user: SESSION_USER });
+      await request(server())
+        .patch('/me/preferences')
+        .set('x-proxy-secret', PROXY_SECRET)
+        .send({})
+        .expect(400);
     });
   });
 

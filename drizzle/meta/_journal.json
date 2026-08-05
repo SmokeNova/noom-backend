@@ -36,6 +36,34 @@
       "when": 1785843653476,
       "tag": "0004_invite_tokens_and_password_version",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1785873428931,
+      "tag": "0005_folders_root_uniqueness_and_transcript_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1785877859665,
+      "tag": "0006_transcript_generated_by_set_null",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1785945702231,
+      "tag": "0007_transcript_quota_counter",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1785945719678,
+      "tag": "0008_drop_workspace_name",
+      "breakpoints": true
     }
   ]
 }

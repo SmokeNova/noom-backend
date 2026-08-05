@@ -103,6 +103,34 @@ export const envSchema = z.object({
    */
   ADMIN_USER_IDS: z.string().optional(),
 
+  // ── AI (§12) — Google AI Studio / Gemini ─────────────────────────────────
+  /**
+   * The whole feature flag for transcripts, chapters and AI titles.
+   *
+   * **Optional, and unset is a supported configuration**: `GET /me` reports
+   * `aiEnabled: false`, the web app hides every AI affordance, and
+   * `POST /videos/:id/transcript` answers 503 rather than 500. Recording,
+   * sharing, comments and views have no dependency on it — the plan's §12.4
+   * point 1 promised AI would be optional, and this is where that is true or
+   * not.
+   *
+   * A key from AI Studio, so the free tier applies and the project stays at $0.
+   */
+  GENAI_API_KEY: z.string().min(20).optional(),
+  /**
+   * Pinned rather than tracking an alias like `gemini-flash-latest`. A model
+   * upgrade changes both the cost per call and the shape of what comes back,
+   * and neither is something that should happen because a Tuesday passed.
+   */
+  GENAI_MODEL: z.string().min(1).default('gemini-3.6-flash'),
+  /**
+   * Ceiling on one generation. ~10 s is typical for a 5-minute recording, so
+   * this is not a latency budget — it is the guarantee that a provider which
+   * accepts the request and never answers cannot pin a `generating` row and its
+   * audio buffer in a 512 MB instance forever.
+   */
+  GENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+
   // Rate limiting needs no configuration: it is in-process now (§14.2), which
   // a single-instance deployment makes correct. No Redis, no credentials.
 

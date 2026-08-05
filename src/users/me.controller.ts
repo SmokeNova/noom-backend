@@ -1,10 +1,19 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthGuard } from '../auth/guards/auth.guard';
 import type { SessionUser } from '../auth/auth.service';
 import { RateLimit } from '../ratelimit/ratelimit.decorator';
 import { RateLimitGuard } from '../ratelimit/ratelimit.guard';
-import { CompleteOnboardingDto } from './dto/complete-onboarding.dto';
+import { CompleteOnboardingDto, UpdatePreferencesDto } from './dto/complete-onboarding.dto';
 import { UsersService, type MeResponse } from './users.service';
 
 /**
@@ -45,5 +54,20 @@ export class MeController {
     @Body() body: CompleteOnboardingDto,
   ): Promise<MeResponse> {
     return this.users.completeOnboarding(user, body);
+  }
+
+  /**
+   * The Settings page's saves. Answers with the same `GET /me` body, so the page
+   * re-renders from the server's view of the row rather than from what it just
+   * sent — which is the difference between a toggle that is on and a toggle that
+   * looks on.
+   */
+  @Patch('preferences')
+  @RateLimit({ limit: 60, windowSec: 3600, scope: 'user' })
+  updatePreferences(
+    @CurrentUser() user: SessionUser,
+    @Body() body: UpdatePreferencesDto,
+  ): Promise<MeResponse> {
+    return this.users.updatePreferences(user, body);
   }
 }

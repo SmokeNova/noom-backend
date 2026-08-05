@@ -1,4 +1,4 @@
-import { bigint, integer, pgTable, text, timestamp, varchar } from 'drizzle-orm/pg-core';
+import { bigint, boolean, integer, pgTable, text, timestamp, varchar } from 'drizzle-orm/pg-core';
 import { user } from './auth';
 import { visibility } from './enums';
 
@@ -26,9 +26,23 @@ export const userProfile = pgTable('user_profile', {
    * authorizes on them, so they are free-form within a length bound.
    */
   role: varchar('role', { length: 40 }),
-  workspaceName: varchar('workspace_name', { length: 80 }),
   /** Seeds `videos.visibility` on a new recording; changeable per video. */
   defaultVisibility: visibility('default_visibility').notNull().default('private'),
+  /**
+   * Whether a new recording gets a transcript without being asked (§12).
+   *
+   * A *default*, not a permission: it decides whether the save step extracts
+   * audio and asks for a transcript on its own, and the owner can still
+   * generate or delete one by hand on any video afterwards. Collected by the
+   * last onboarding step and changeable in Settings.
+   *
+   * Defaults to **true** because the feature costs the user nothing — the API
+   * key is the project's, the free tier absorbs it, and the transcript is the
+   * reason most people would want the search box to work. The opposite default
+   * would leave the library's best feature switched off for everyone who never
+   * opened Settings.
+   */
+  transcriptsEnabled: boolean('transcripts_enabled').notNull().default(true),
 
   /**
    * Null until the user finishes onboarding. A timestamp rather than a boolean
@@ -43,5 +57,23 @@ export const userProfile = pgTable('user_profile', {
 
   videoCount: integer('video_count').notNull().default(0),
   storageBytes: bigint('storage_bytes', { mode: 'number' }).notNull().default(0),
+
+  /**
+   * How many transcripts this account has ever had generated. **Monotonic — it
+   * is never decremented**, and that is the entire reason it is a column rather
+   * than a `count(*)`.
+   *
+   * `videoCount` above is a refundable allowance: delete a recording and the
+   * slot comes back, because what it is rationing is *stored bytes*, which the
+   * deletion actually returns. A transcript rations something already spent —
+   * the model call, against a free tier denominated in requests per day. The
+   * bill was paid when the audio went out; deleting the row afterwards does not
+   * un-call the API, and a `count(*)` over `transcripts` would hand the credit
+   * back and make the cap trivially bypassable by delete-then-regenerate.
+   *
+   * So this counts *generations*, not transcripts. A regenerate costs one, and
+   * the UI says so before it asks.
+   */
+  transcriptCount: integer('transcript_count').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

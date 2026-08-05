@@ -1,4 +1,5 @@
 import type { videos } from '../db/schema';
+import { effectiveStatus } from '../transcripts/transcript.response';
 
 export type VideoRow = typeof videos.$inferSelect;
 
@@ -54,6 +55,23 @@ export interface VideoResponse {
   uniqueViewCount: number;
   commentCount: number;
   folderId: string | null;
+
+  /**
+   * The AI block (§12). Enough for the library card to show a "Transcript" chip
+   * and for the owner's page to render the right panel, without a second call
+   * per video — the transcript's *contents* are a separate read, because they
+   * are two orders of magnitude larger than everything else here.
+   *
+   * `transcriptStatus` is the **derived** status, not the column: a `generating`
+   * row whose process died reads as `failed` here, so the library never shows a
+   * spinner that nothing will stop.
+   */
+  transcriptStatus: VideoRow['transcriptStatus'];
+  transcriptError: string | null;
+  summary: string | null;
+  /** The AI's suggested title, until the owner accepts or dismisses it (§12.3). */
+  aiTitleSuggested: string | null;
+
   createdAt: string;
   updatedAt: string;
 }
@@ -63,6 +81,8 @@ export function toVideoResponse(
   thumbnailUrl: string | null,
   playbackUrl: string | null = null,
 ): VideoResponse {
+  const transcriptStatus = effectiveStatus(row);
+
   return {
     id: row.id,
     slug: row.slug,
@@ -87,6 +107,10 @@ export function toVideoResponse(
     uniqueViewCount: row.uniqueViewCount,
     commentCount: row.commentCount,
     folderId: row.folderId,
+    transcriptStatus,
+    transcriptError: transcriptStatus === 'failed' ? (row.transcriptError ?? 'timed_out') : null,
+    summary: row.summary,
+    aiTitleSuggested: row.aiTitleSuggested,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

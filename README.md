@@ -7,15 +7,23 @@ The frontend lives in a separate repository (`noom-frontend`, Next.js 16). The f
 architecture spec is `IMPLEMENTATION_PLAN.md`, one directory up — section numbers referenced
 throughout this repo (`§2.6.4`, `§14.1`, …) point there.
 
-**Status: Phases 0–5 complete.** Config, database schema, auth, object storage, rate limiting and
+**Status: Phases 0–7 complete.** Config, database schema, auth, object storage, rate limiting and
 the cross-cutting layer are in place and tested; sign-up creates a `user_profile` row and `GET /me`
 answers with the user, their onboarding state and their quota usage; **recordings upload** — draft
 creation, multipart upload straight from the browser to B2, `HeadObject` verification, the owner's
 library, and the [storage governor](#the-storage-governor) that keeps all of it inside a free tier;
-and a shared link now **plays, is access-controlled, and collects comments and views** —
+a shared link **plays, is access-controlled, and collects comments and views** —
 [`VideoAccessGuard`](#videoaccessguard--the-one-place-access-is-decided), per-recipient invite
-links, password protection, timestamped threads with reactions, and owner analytics. Transcripts
-and folders are not built yet — see [Roadmap](#roadmap).
+links, password protection, timestamped threads with reactions, and owner analytics; and the
+library is now **organised and searchable** — a folder tree, server-side sort, keyset pagination
+and full-text search — with **[AI transcripts](#transcripts-chapters-and-summaries)**: one
+Gemini call turns a recording's audio into a transcript, chapters, a summary and a suggested
+title. Only Phase 8 (hardening) is left — see [Roadmap](#roadmap).
+
+> **The AI provider is Gemini, called from this server — not Puter.js in the browser.**
+> `IMPLEMENTATION_PLAN.md` §12 specified Puter.js, which was reversed on 2026-08-05; the plan's
+> section numbers are still the right reference for everything else. See
+> [Deliberate deviations](#deliberate-deviations-from-the-plan).
 
 ---
 
@@ -31,6 +39,7 @@ and folders are not built yet — see [Roadmap](#roadmap).
 | Object storage | **Backblaze B2** via its S3-compatible API                               |
 | Validation     | Zod 4 + `nestjs-zod` (global `ZodValidationPipe`)                        |
 | Rate limiting  | In-process sliding window (no Redis — see §14.2)                         |
+| AI             | **Google Gemini** — one `generateContent` call over `fetch`, no SDK      |
 | Errors         | Sentry                                                                   |
 | Tests          | Vitest + Supertest                                                       |
 | Hosting        | **Render** free web service — one long-lived Node process                |
@@ -54,6 +63,13 @@ anything missing `x-proxy-secret`, and `X-Robots-Tag: noindex` is set on every r
 multipart URLs and streams playback from presigned GETs. Every request here is a short metadata
 operation — which is what lets the whole thing run inside a 512 MB / 0.1 CPU free instance, and
 what makes it free at all.
+
+There is exactly one media body that does reach this process, and it is deliberate: `POST
+/videos/:id/transcript` carries **extracted audio**, capped at 4 MB (§[Transcripts](#transcripts-chapters-and-summaries)).
+A five-minute recording is ~95 MB of video and ~1.2 MB of 32 kbps mono Opus, so the exception is
+three orders of magnitude smaller than the rule. The alternative — having the server pull the video
+back out of B2 and demux it — would put both the bytes _and_ the CPU here, which is the thing this
+point exists to prevent.
 
 **3. Storage is governed by us, not by the provider.** The free tier is 10 GB; we budget 8 GiB and
 keep a global byte ledger with a reservation-based admission gate, so N concurrent uploads cannot
@@ -259,6 +275,22 @@ gets forgotten.
 | `POST /watch/:slug/views`         | Opens a session. Answers `{ viewSessionId: null }` for the owner — their views never count |
 | `POST /views/:id/heartbeat`       | Every 15 s, and once more via `sendBeacon` on unload. Moves counters with `GREATEST` only  |
 | `GET /videos/:id/analytics`       | Owner only: plays, unique viewers, mean watch-through, named viewers, a retention curve    |
+| `GET /watch/:slug/download`       | A URL that saves rather than plays. 403 `download_not_allowed` unless the owner allowed it |
+
+**`/download` exists because `<a download>` is a lie cross-origin.** The watch page used to point
+its Download button at `playbackUrl` with a `download` attribute, and the attribute is ignored for
+a cross-origin href — so the browser followed the link and the viewer ended up on the Backblaze
+host with their video playing and a bucket URL in the address bar. Making it save requires
+`Content-Disposition: attachment` on the _response_, and the only way to get that onto an object
+we never serve is to sign it into the presigned URL (`response-content-disposition`, honoured by
+B2 — checked against the live bucket on 2026-08-05, returning the header verbatim on a ranged GET).
+
+The filename is built by `downloadFilename` rather than inline, because it ends up inside a signed
+header and the input is a title someone typed: a `"` would close the header's quoted string, a `/`
+or a leading `.` is a path, and a control character truncates the header. Non-ASCII titles survive
+intact — `signDownloadUrl` emits both RFC 6266 forms, an ASCII fallback and a percent-encoded
+`filename*`. The owner can always download their own recording; `allowDownload` is about who else
+may keep a copy, and a switch that locks out its own author would be a bug rather than a policy.
 
 Two asymmetries in there are deliberate. **An owner may delete a comment but not edit one** —
 deleting something from your own video is moderation, rewriting it under someone else's name and
@@ -269,22 +301,129 @@ often somebody hit reload.
 **No raw IP is ever stored.** View rows carry `sha256(ip + salt + today)`, which is enough to spot
 one address opening fifty sessions and useless the day after.
 
+### Folders and the library query
+
+| Route                 | Notes                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------- |
+| `GET /folders`        | The caller's whole tree, nested, each node carrying its own `videoCount`              |
+| `POST /folders`       | 409 `folder_limit` past 20, 409 `folder_depth` past 3 levels, 409 `folder_name_taken` |
+| `PATCH /folders/:id`  | Rename and/or move. 409 `folder_cycle` if the new parent is inside the subtree        |
+| `DELETE /folders/:id` | `?strategy=move-to-root` (default) or `?strategy=delete-contents`                     |
+
+**Every folder operation reads the caller's entire folder list first**, then does the arithmetic in
+memory (`folder-tree.ts`, a pure module with no database in it — the same split as
+`sharing/access-result.ts`). That looks wasteful and is not: the cap is 20 rows, and Neon bills
+wall-clock time the compute is awake rather than statements, so one round trip that reads 20 rows
+costs exactly what a recursive CTE costs and is testable without a database.
+
+Two invariants are enforced in Postgres rather than in the service, because a check-then-insert
+loses a race:
+
+- **`folders_unique_root_name_idx`**, a _partial_ unique index on `(owner_id, name) WHERE parent_id
+IS NULL`. A plain unique constraint over `(owner_id, parent_id, name)` does not constrain root
+  folders at all, since `NULL` is never equal to `NULL`.
+- The unique violation surfaces through **Drizzle's wrapper**, not as itself. Drizzle re-throws a
+  failed statement as `DrizzleQueryError` with the driver's error — the one carrying `code:
+'23505'` — as its `cause`. Checking only the top-level object finds nothing and turns every
+  duplicate name into a 500, which is what happened the first time this ran against a real database.
+
+`DELETE` with `delete-contents` soft-deletes the videos **through `VideosService`**, never with a
+direct `UPDATE`. The quota slot and the global byte ledger are settled there, and a delete that
+skipped it would leak reserved bytes that nothing ever returns.
+
+`GET /videos` grew the rest of §13.2 in the same change: `folderId` (with `root` meaning _unfiled_,
+a value rather than an absence), `sort` over four orderings, `hasTranscript`, and `q` — which is an
+`ILIKE` on the title **OR** `websearch_to_tsquery` against `transcripts.search_vector`, so searching
+finds a word that was only ever spoken. Paging is keyset, not offset: the cursor is a base64url
+`value|id` pair compared as a row value, because sorting by anything other than a unique column
+needs `id` as a tiebreak or the same row can appear on two pages. A cursor that does not decode is
+treated as **no cursor** (first page) rather than a 400 — a stale link should be a starting point,
+not a dead end.
+
+### Transcripts, chapters and summaries
+
+| Route                           | Notes                                                                                |
+| ------------------------------- | ------------------------------------------------------------------------------------ |
+| `POST /videos/:id/transcript`   | Body is **raw audio bytes**, ≤ 4 MB. Answers **202** and generates in the background |
+| `GET /videos/:id/transcript`    | Owner's read — segments, chapters, language                                          |
+| `DELETE /videos/:id/transcript` | Removes the transcript and resets the video's transcript state                       |
+| `POST /videos/:id/ai-metadata`  | Applies or dismisses the suggested title                                             |
+| `GET /watch/:slug/transcript`   | Viewer's read, behind `VideoAccessGuard` — the same guard as everything else         |
+| `PATCH /me/preferences`         | `transcriptsEnabled` — the user's half of the flag                                   |
+
+**One model call, not two.** §12.2 had a speech-to-text pass followed by a chat pass over its
+output. Gemini is multimodal, so the audio goes in once and a transcript, chapters, a summary and a
+title come back together, shaped by a `responseSchema`. That halves free-tier request usage, removes
+the "transcript landed, chapters didn't" half-failure, and lets the model hear tone when it decides
+where a chapter starts.
+
+**Generation is server-side and asynchronous.** The browser extracts the audio (mediabunny, video
+track discarded, re-encoded to 32 kbps mono 16 kHz Opus) and POSTs it; the service validates,
+writes `transcript_status = 'generating'`, returns 202 and calls Gemini on a detached promise. It
+cannot block: the web app's proxy gives up at 15 s and a transcription takes longer than that.
+The client polls `GET /videos/:id` — the status is on the video row.
+
+**Ten transcripts per account, and the allowance is never refunded.**
+`user_profile.transcript_count` is a monotonic counter rather than a `count(*)` over `transcripts`,
+because it rations something different from every other quota here. `videoCount` rations _stored
+bytes_, which a delete genuinely returns. A transcript rations a **model call already made** — the
+free tier is denominated in requests per day, the request was spent when the audio went out, and
+deleting the row does not un-call the API. A `count(*)` would refund on delete and make the cap
+bypassable by delete-then-regenerate.
+
+The counter is incremented **on success, in the same transaction as the transcript** — charging at
+`start()` would bill for a `provider_error` the caller got nothing from. The check and the
+increment are not atomic with each other, so two runs starting at nine can both land: an overrun
+bounded by `MAX_CONCURRENT_TRANSCRIPTIONS`, worth one extra request, erring toward the user.
+`start()` refuses with `403 transcript_quota_exceeded` before parsing anything, and `GET /me`
+carries `usage.transcriptCount` / `usage.maxTranscripts` so the web app can meter it.
+
+**Which model wrote a transcript is stored and never returned.** `transcripts.model` is written on
+every row — it is what makes a provider change or a bad batch traceable — but it is absent from
+`TranscriptResponse`. No caller has a decision that turns on it, and a name in a response is a name
+that gets rendered in a corner of the UI and eventually branched on. `transcript.response.spec.ts`
+asserts the string never leaves.
+
+**A crashed generation is derived at read time, not repaired by a job.** `transcript_started_at`
+plus a 10-minute ceiling means a `generating` row from a process that died reads as `failed`
+(`transcripts/transcript.response.ts`). A scheduled repair job would have to run more often than
+6-hourly to be useful, and 6-hourly is the floor Neon's CU-hour budget imposes.
+
+**Two flags, and they mean different things.** `aiEnabled` is the _deployment_: `GENAI_API_KEY` is
+optional, and without it every AI route answers `ai_disabled` and the web app hides the feature
+entirely. `user_profile.transcripts_enabled` is the _user_, asked during onboarding and changeable
+in settings; it decides whether a new recording is transcribed automatically. A user who has turned
+the preference off can still transcribe one recording by hand — the preference is a default, not a
+permission.
+
+Everything the model returns is validated and clamped before it is stored (`ai/transcript.schema.ts`):
+timestamps into `0..duration`, ≤ 5000 segments, ≤ 20 chapters, ≤ 200 KB of text truncated on a word
+boundary, duplicate chapter starts dropped. §13.4 wrote those caps against a _client_ that could
+forge a transcript; moving generation to the server removed the forgery problem and left the
+"an LLM will eventually return something absurd" problem, which is the half worth keeping.
+An empty transcript is a **failure with the code `no_speech`**, not an empty success — a recording
+with no speech in it should say so rather than render as a blank panel.
+
 ### Deliberate deviations from the plan
 
-| Plan says                                            | We do                                                     | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Cloudflare R2                                        | **Backblaze B2**                                          | R2 requires a card on file and has no spend cap — crossing 10 GB bills you. B2 needs no card and enforces **daily dollar caps**, returning `403 cap_exceeded` instead of a charge. Same 10 GB free storage. The cost: egress is 3× stored bytes/month (~24 GB at our budget) rather than unlimited (§2.7).                                                                                                                                                                                 |
-| Drizzle `neon-http` driver                           | **`pg` (node-postgres)**                                  | The storage governor's admission gate needs a real interactive transaction (`SELECT … FOR UPDATE` on `app_state`, then conditional writes). `neon-http` is one statement per round trip and cannot express that. Point `DATABASE_URL` at Neon's **pooled** endpoint.                                                                                                                                                                                                                       |
-| Nightly reconcile via Cloudflare GraphQL Analytics   | **`ListObjectsV2` sum** (`StorageProvider.bucketUsage()`) | B2 has no equivalent analytics API. Summing object sizes is provider-agnostic, needs no extra credential, and costs one Class C transaction per 1000 objects.                                                                                                                                                                                                                                                                                                                              |
-| pnpm monorepo with `packages/db` + `packages/shared` | **Two standalone repos**                                  | Frontend and backend are separate repositories here. Shared constants (`QUOTAS`, `RECORDING`) live in `src/common/constants/` and are mirrored on the frontend; that duplication is the price of the split, and `quotas.spec.ts` asserts the arithmetic so a drift shows up as a failing test.                                                                                                                                                                                             |
-| `@better-auth/cli generate` for the auth tables      | **A parity test** (`src/db/schema/auth.spec.ts`)          | The CLI loads a module-level `auth` export; ours is a `createAuth(db, env)` factory. The test compares our Drizzle tables against Better Auth's own `getAuthTables()` on every CI run, which beats remembering to re-run a generator after an upgrade.                                                                                                                                                                                                                                     |
-| Google OAuth sign-in                                 | **Email + password only**                                 | Requirements changed. Removes the Google Cloud project, the consent screen, the redirect-URI registration and the account-linking attack surface entirely; adds the obligation to store passwords correctly, which `src/auth/password.ts` discharges with Argon2id.                                                                                                                                                                                                                        |
-| Class-validator `ValidationPipe` alongside Zod       | **Zod only**                                              | Running both breaks `createZodDto` classes — `ValidationPipe` sees no decorator metadata and, with `whitelist: true`, strips every property. Use `.strict()` on request schemas for the same effect.                                                                                                                                                                                                                                                                                       |
-| Vercel serverless function for the API               | **Render free web service**                               | Requirements changed. A long-lived process removes the serverless workarounds (module-scope caching, `max: 1` pool, no background work, a 10 s function ceiling) in exchange for one that is easy to fix: the free instance sleeps after 15 idle minutes, so an external pinger keeps it awake (§2.3).                                                                                                                                                                                     |
-| §16's `/videos/:slug` for the viewer surface         | **`/watch/:slug`**                                        | The owner's routes are `/videos/:id` behind a `ParseUUIDPipe`, and Nest matches the first pattern that fits — `/videos/<slug>` matches `videos/:id`, the pipe rejects it, and no later declaration is tried. Sharing one segment would mean dropping the pipe and dispatching on the shape of the string, putting the owner's read and a stranger's read behind one clever branch. A separate prefix also puts `VideoAccessGuard` on a whole controller instead of on individual handlers. |
-| §16's `/comments/:id` for edit, delete and reactions | **All comment routes under `/watch/:slug/comments`**      | A bare `/comments/:id` carries no video in its path, so each handler would have to load the comment, find its video and re-run §9.4 by hand — four more places for the truth table to drift. With the slug in the route the guard runs first, every time, and every lookup is scoped to the video it let the caller in to.                                                                                                                                                                 |
-| §9.3's email-addressed access grants                 | **Per-recipient invite tokens**                           | The plan's own 2026-08-01 amendment blocked the original design and named two unblocks. Email verification needs a domain; a token needs nothing, and is a stronger credential than an address we cannot verify. See [Email invites, without email](#email-invites-without-email).                                                                                                                                                                                                         |
-| §9.4's expiry check before the visibility switch     | **After it**                                              | As written, an expired `private` video answers `expired` where a live one answers `not_found`, and the difference confirms the slug exists to someone the plan's own next paragraph says must learn nothing. Same allow/deny outcomes, one less oracle.                                                                                                                                                                                                                                    |
+| Plan says                                            | We do                                                     | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare R2                                        | **Backblaze B2**                                          | R2 requires a card on file and has no spend cap — crossing 10 GB bills you. B2 needs no card and enforces **daily dollar caps**, returning `403 cap_exceeded` instead of a charge. Same 10 GB free storage. The cost: egress is 3× stored bytes/month (~24 GB at our budget) rather than unlimited (§2.7).                                                                                                                                                                                    |
+| Drizzle `neon-http` driver                           | **`pg` (node-postgres)**                                  | The storage governor's admission gate needs a real interactive transaction (`SELECT … FOR UPDATE` on `app_state`, then conditional writes). `neon-http` is one statement per round trip and cannot express that. Point `DATABASE_URL` at Neon's **pooled** endpoint.                                                                                                                                                                                                                          |
+| Nightly reconcile via Cloudflare GraphQL Analytics   | **`ListObjectsV2` sum** (`StorageProvider.bucketUsage()`) | B2 has no equivalent analytics API. Summing object sizes is provider-agnostic, needs no extra credential, and costs one Class C transaction per 1000 objects.                                                                                                                                                                                                                                                                                                                                 |
+| pnpm monorepo with `packages/db` + `packages/shared` | **Two standalone repos**                                  | Frontend and backend are separate repositories here. Shared constants (`QUOTAS`, `RECORDING`) live in `src/common/constants/` and are mirrored on the frontend; that duplication is the price of the split, and `quotas.spec.ts` asserts the arithmetic so a drift shows up as a failing test.                                                                                                                                                                                                |
+| `@better-auth/cli generate` for the auth tables      | **A parity test** (`src/db/schema/auth.spec.ts`)          | The CLI loads a module-level `auth` export; ours is a `createAuth(db, env)` factory. The test compares our Drizzle tables against Better Auth's own `getAuthTables()` on every CI run, which beats remembering to re-run a generator after an upgrade.                                                                                                                                                                                                                                        |
+| Google OAuth sign-in                                 | **Email + password only**                                 | Requirements changed. Removes the Google Cloud project, the consent screen, the redirect-URI registration and the account-linking attack surface entirely; adds the obligation to store passwords correctly, which `src/auth/password.ts` discharges with Argon2id.                                                                                                                                                                                                                           |
+| Class-validator `ValidationPipe` alongside Zod       | **Zod only**                                              | Running both breaks `createZodDto` classes — `ValidationPipe` sees no decorator metadata and, with `whitelist: true`, strips every property. Use `.strict()` on request schemas for the same effect.                                                                                                                                                                                                                                                                                          |
+| Vercel serverless function for the API               | **Render free web service**                               | Requirements changed. A long-lived process removes the serverless workarounds (module-scope caching, `max: 1` pool, no background work, a 10 s function ceiling) in exchange for one that is easy to fix: the free instance sleeps after 15 idle minutes, so an external pinger keeps it awake (§2.3).                                                                                                                                                                                        |
+| §16's `/videos/:slug` for the viewer surface         | **`/watch/:slug`**                                        | The owner's routes are `/videos/:id` behind a `ParseUUIDPipe`, and Nest matches the first pattern that fits — `/videos/<slug>` matches `videos/:id`, the pipe rejects it, and no later declaration is tried. Sharing one segment would mean dropping the pipe and dispatching on the shape of the string, putting the owner's read and a stranger's read behind one clever branch. A separate prefix also puts `VideoAccessGuard` on a whole controller instead of on individual handlers.    |
+| §16's `/comments/:id` for edit, delete and reactions | **All comment routes under `/watch/:slug/comments`**      | A bare `/comments/:id` carries no video in its path, so each handler would have to load the comment, find its video and re-run §9.4 by hand — four more places for the truth table to drift. With the slug in the route the guard runs first, every time, and every lookup is scoped to the video it let the caller in to.                                                                                                                                                                    |
+| §9.3's email-addressed access grants                 | **Per-recipient invite tokens**                           | The plan's own 2026-08-01 amendment blocked the original design and named two unblocks. Email verification needs a domain; a token needs nothing, and is a stronger credential than an address we cannot verify. See [Email invites, without email](#email-invites-without-email).                                                                                                                                                                                                            |
+| §9.4's expiry check before the visibility switch     | **After it**                                              | As written, an expired `private` video answers `expired` where a live one answers `not_found`, and the difference confirms the slug exists to someone the plan's own next paragraph says must learn nothing. Same allow/deny outcomes, one less oracle.                                                                                                                                                                                                                                       |
+| §12's Puter.js, running the model in the user's tab  | **Gemini, called from this server**                       | Requirements changed (2026-08-05). Puter.js billed the _user's_ AI credits, which is why the plan put generation in the browser — and that forced a second sign-in, made "only while the tab is open" a correctness constraint, and meant a transcript arrived as a client-supplied POST body anyone could forge. With our own key the API key must not reach the browser, so generation has to be here; the second sign-in, the open-tab requirement and the forgery surface all go with it. |
+| §12.2's two model calls (speech2txt, then chat)      | **One multimodal `generateContent`**                      | Gemini takes the audio directly and returns transcript, chapters, summary and title against a `responseSchema`. Halves free-tier request usage, removes a half-failure state, and lets the model hear tone when choosing chapter boundaries.                                                                                                                                                                                                                                                  |
+| An SDK for the AI provider                           | **`fetch` against the REST endpoint**                     | One POST, one JSON body, ~40 lines including error mapping — against a dependency that pulls in auth flows, streaming helpers and a release cadence this project does not need. Same reasoning that kept Redis out. The key travels in `x-goog-api-key`, never in the query string, so it stays out of logs and proxy traces.                                                                                                                                                                 |
+| §12.2's `POST /transcript` taking a JSON transcript  | **The same route takes raw audio bytes and answers 202**  | The plan's browser-extracted audio survives the provider change unchanged — but with generation on this side, what crosses the wire is the _input_, not the result. Bytes rather than base64-in-JSON: 33% less over the wire, no JSON parser on a megabyte, and the raw parser's limit is set one byte above the cap so an oversized body still fails with this project's error shape. 202 because the proxy in front gives up at 15 s.                                                       |
 
 ---
 
@@ -306,11 +445,14 @@ src/
 ├─ users/                  GET /me, onboarding completion, the user_profile row
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
 ├─ governor/               The global byte ledger, admission gate and kill switch (§2.6.4)
-├─ videos/                 Draft creation, the owner's library, PATCH, soft delete
+├─ videos/                 Draft creation, the owner's library, keyset cursor, PATCH, soft delete
+├─ folders/                The tree, its arithmetic (folder-tree.ts), quota and cycle rules
 ├─ upload/                 Multipart lifecycle — init, part-urls, complete, abort, thumbnail
 ├─ sharing/                VideoAccessGuard (§9.4), invite tokens, passwords, /watch/:slug
 ├─ comments/               Timestamped threads, one level of replies, six reactions
 ├─ views/                  View sessions, heartbeats, the owner's analytics
+├─ ai/                     TranscriptionProvider port + Gemini adapter + output validation
+├─ transcripts/            Audio in, 202 out; background generation, status, viewer's read
 ├─ jobs/                   @nestjs/schedule — the 6-hourly sweeper and the reconcile
 ├─ system/                 GET/POST /system/storage — operator view and manual kill switch
 ├─ ratelimit/              in-process sliding window, @RateLimit decorator, guard
@@ -318,8 +460,8 @@ src/
 └─ health/                 GET /health (real probes) + GET /health/live (no dependencies)
 ```
 
-The remaining feature modules (`transcripts/`, `folders/`) join `src/` as each phase below is
-built.
+Every feature module the plan calls for now exists; Phase 8 hardens what is here rather than adding
+to it.
 
 ### Codebase map
 
@@ -387,9 +529,9 @@ CU-hour monthly allowance. See "Keeping the free instance awake" under Deploymen
 
 ## What you need to provision
 
-Five accounts, and only the first two are needed to boot. There is **no Google Cloud project to
-create** — that went with OAuth — and **no Redis account**, which went when rate limiting moved
-into the process (§14.2).
+Six accounts, and only the first two are needed to boot. There is **no Google Cloud project to
+create** — that went with OAuth, and Gemini keys come from AI Studio, which is a different thing —
+and **no Redis account**, which went when rate limiting moved into the process (§14.2).
 
 ### 1. Neon — Postgres (required)
 
@@ -564,7 +706,37 @@ Two options that look right and are not:
 This is not a nicety. The web app proxies to this API server-to-server, so a sleeping backend
 does not show up as a slow page — the proxy's own request times out first and the user gets a 504. Point the monitor at `/health/live`, never `/health`, for the Neon reason above.
 
-### 5. Sentry (optional)
+### 5. Google AI Studio — Gemini (optional, but transcripts need it)
+
+1. Create a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). **No card
+   needed** for the free tier.
+2. → `GENAI_API_KEY`. Optionally `GENAI_MODEL` (default `gemini-3.6-flash`) and `GENAI_TIMEOUT_MS`
+   (default 120000).
+
+**Leaving it unset is a supported state, not a broken one.** `TranscriptionProvider.enabled` is
+false, every AI route answers `503 ai_disabled`, `GET /me` reports `aiEnabled: false`, and the web
+app hides the transcript panel, the settings section and the onboarding question. Nothing else
+changes. That is what makes the whole AI feature a deployment-level flag rather than a build-time
+one.
+
+Free-tier notes that shaped the code:
+
+- **Requests per day are the scarce resource**, not tokens — which is the arithmetic behind one
+  multimodal call instead of §12.2's two. The `@RateLimit({ limit: 5, windowSec: 3600 })` on
+  `POST /videos/:id/transcript` is scoped `user+resource`, so a user cannot burn the day's budget by
+  retrying one video.
+- **Audio is sent inline, base64 in the request body**, not through the Files API. The 5-minute
+  recording cap means ~1.2 MB of Opus, comfortably under the inline ceiling, and the Files API would
+  add an upload round trip plus a resource with a lifetime to manage.
+- **Free-tier prompts may be used to improve Google's products.** That is a real property of the
+  free tier and worth saying out loud before pointing this at anyone's recordings — it is also why
+  the transcript preference is asked during onboarding rather than assumed.
+
+> The key is read only by `src/ai/`, sent only in the `x-goog-api-key` header (never `?key=`, which
+> lands in logs and proxy traces), and never returned by any route. The browser has no way to obtain
+> it, which is the property Puter.js's client-side model did not have.
+
+### 6. Sentry (optional)
 
 Create a Node project → copy the DSN → `SENTRY_DSN`. Unset means the SDK no-ops.
 
@@ -599,6 +771,12 @@ npm run test:cov      # with coverage
 The whole suite runs offline. The e2e spec boots the real `AppModule` — app-wide guard, pipe,
 interceptor and filter included — and overrides only Postgres, object storage and the auth
 instance, so composition mistakes surface without a network.
+
+> **`ConfigModule` ignores `.env` when `NODE_ENV=test`, and that is load-bearing now.** The suite
+> sets its own environment in `test/test-env.ts`, but `.env` used to be layered underneath it — so
+> on a developer's machine `GENAI_API_KEY` was present, the provider reported itself enabled, and
+> the transcript e2e test made a **real, billable** call to Gemini. `test-env.ts` sets the key to
+> the empty string, which the schema treats as absent. `npm test` cannot reach the network.
 
 The auth path was additionally verified by hand against real Neon and a running server: sign-up,
 sign-in, session resolution from the cookie, wrong password (401), password under the minimum
@@ -664,6 +842,36 @@ The whole viewer surface was driven against live Neon and the real B2 bucket, tw
 Zero console errors in any of it. The Playwright script is throwaway (Playwright is deliberately
 not a dependency of either repo) — re-create it in a scratch directory rather than looking for it
 here.
+
+### Phases 6–7, verified end to end
+
+**42 checks by `curl` against the running API, live Neon and the real Gemini key**: the folder tree
+(create, nest to the depth cap, refuse the 21st, refuse a duplicate root name with a 409 rather
+than a 500, refuse a move that would make a cycle, both delete strategies); the library query (all
+four sorts, `folderId=root`, `hasTranscript`, cursor paging with no repeated and no skipped row);
+and a **real transcript from real speech** — audio POSTed as bytes, 202, the row settling to
+`ready`, chapters and a summary present, and `?q=` finding a word that appears **only** in the
+transcript. `GET /watch/:slug/transcript` was checked against every §9.4 state, since it is one
+more route behind the same guard.
+
+Then the same ground through the web app in headless Chrome — 26 checks on the UI (the sidebar
+tree, rename/move/delete dialogs, the sort and search controls, the settings switch persisting to
+`user_profile`, the onboarding step, and the transcript panel's five states), plus 8 on the link no
+other pass reaches: a **real `MediaRecorder` recording** made in-page, run through the browser's
+audio extraction (Ogg/Opus, 23% of the recording's size), POSTed as a **binary body through the
+Next.js proxy**, accepted 202 — and honestly reported as `no_speech`, because the recording was a
+220 Hz tone. That failure is the useful one: it proves every hop ran, and it exercises the
+permanent-failure UI (no retry button) that a happy path never would.
+
+Two bugs came out of that run and are worth not reintroducing:
+
+- **The `pg` pool's `connectionTimeoutMillis` was shorter than a Neon cold start** (10 s against a
+  measured ~27 s), so the pool abandoned the wake it had just paid for and the next request started
+  another. A quiet database answered a burst of retries with a burst of 500s. Now 45 s.
+- **`transcripts.generated_by` had no `onDelete`**, which is `NO ACTION` — so deleting a user
+  account failed outright once that account had generated a transcript. Nothing caught it earlier
+  because nothing had ever written the column. Now `set null` (migration `0006`); cascade would be
+  wrong, since the transcript belongs to the video, which already cascades from its owner.
 
 The Phase 2 routes were also driven by hand against the live Neon project and the real B2 bucket:
 sign up → create draft → init → mint part URLs → PUT three parts straight at the bucket → upload a
@@ -733,8 +941,9 @@ constraints are gone:
   vars, two fewer dependencies, and no HTTP round trip in front of every sign-in. Same reasoning as
   the scheduler: a single instance makes a local `Map` the global view, and the platform enforces
   that rather than leaving it to discipline;
-- no request duration ceiling, which is what will make server-side transcript processing possible
-  in Phase 6 instead of impossible;
+- no request duration ceiling — which is what made Phase 7's server-side transcription possible at
+  all. A `generateContent` call on five minutes of audio runs well past any serverless function
+  limit, and it now runs as a detached task after the request has already answered 202;
 - websockets and SSE become available if §10.4's polling ever proves inadequate.
 
 The price is 512 MB RAM and 0.1 CPU. Worth knowing: Argon2id is deliberately memory-hard at 19 MiB
@@ -779,6 +988,20 @@ concurrency bounded.
   from the player, and while the session is verified against the caller's identity and every
   counter moves by `GREATEST`, a viewer who wants to inflate their own watch time on a video they
   are already allowed to see can. The consequence is bounded to the owner's own numbers.
+- **A transcription running when the process restarts is lost.** Generation is a detached promise
+  in memory, not a queue — a deploy mid-flight leaves a `generating` row that reads as `failed`
+  after 10 minutes and has to be retried by hand. A durable queue is the fix and costs another
+  service; the honest failure and a working retry button are what this buys instead.
+- **`MAX_CONCURRENT_TRANSCRIPTIONS` is 2, per process.** It is a semaphore in memory, sized against
+  512 MB, and correct only because the free plan cannot scale past one instance — the same
+  assumption the rate limiter and the scheduler already make.
+- **Free-tier Gemini prompts may be used to improve Google's products**, and the audio of a private
+  recording is a prompt. Nothing about that is hidden from the user — the preference is asked
+  during onboarding, transcripts are never generated without it, and a deployment that cannot
+  accept it can simply leave `GENAI_API_KEY` unset.
+- **Transcript audio is the one media body that reaches this process** (≤ 4 MB, held in memory
+  while the request is validated). It is bounded and small, but it is a real departure from
+  "no bytes here" and worth remembering when reasoning about the memory ceiling.
 - **Signup will need an allowlist or invite code** before this is public. A video host with no
   moderation is an obvious target, and the allowlist is a storage control as much as an abuse
   control — it makes the set of principals who can cause a write enumerable (§14.3).
@@ -807,6 +1030,11 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
       expiry, and an embed route.
 - [x] **Phase 5 — Comments & views.** Timestamped threads with one level of replies, six
       reactions, view sessions with a 24-hour dedupe window, heartbeats, and the owner's analytics.
-- [ ] **Phase 6 — Folders & library.** Tree, search, sort, pagination, quota meter.
-- [ ] **Phase 7 — AI.** Puter.js transcription, chapters, transcript search.
+- [x] **Phase 6 — Folders & library.** A folder tree with depth, quota and cycle rules enforced
+      against a partial unique index, server-side sort over four orderings, keyset pagination, a
+      `hasTranscript` filter, and search that spans titles and transcript text.
+- [x] **Phase 7 — AI.** Gemini transcription (one multimodal call → transcript, chapters, summary,
+      suggested title), asynchronous server-side generation, transcript search, and two independent
+      flags — the deployment's key and the user's preference. **Not Puter.js**; see the deviations
+      table.
 - [ ] **Phase 8 — Hardening.** In-process scheduled jobs, CSP, error states, accessibility, docs.

@@ -133,6 +133,52 @@ describe('RateLimitGuard', () => {
       );
     });
 
+    /**
+     * §13.4's "5 transcript generations per video per hour". Keyed on the
+     * account rather than the address because the budget being spent is the
+     * project's AI quota, not the caller's: an IP key would let one user with a
+     * hotspot spend it repeatedly, and would make two colleagues behind one
+     * office NAT share a limit meant for one person.
+     */
+    it('folds the route param into a user+resource key', () => {
+      const { guard, limit } = guardWith({
+        limit: 5,
+        windowSec: 3600,
+        scope: 'user+resource',
+        resourceParam: 'id',
+      });
+      const { context } = buildContext({
+        userId: 'user_42',
+        params: { id: 'video_9' },
+        headers: { 'x-real-ip': '203.0.113.5' },
+      });
+
+      guard.canActivate(context);
+      const key = limit.mock.calls[0][0] as string;
+      expect(key).toContain('user:user_42:res:video_9');
+      expect(key).not.toContain('203.0.113.5');
+    });
+
+    it('falls back to the IP for an anonymous user+resource caller', () => {
+      const { guard, limit } = guardWith({
+        limit: 5,
+        windowSec: 3600,
+        scope: 'user+resource',
+        resourceParam: 'id',
+      });
+      const { context } = buildContext({
+        params: { id: 'video_9' },
+        headers: { 'x-real-ip': '203.0.113.5' },
+      });
+
+      guard.canActivate(context);
+      expect(limit).toHaveBeenCalledWith(
+        expect.stringContaining('ip:203.0.113.5:res:video_9'),
+        5,
+        3600,
+      );
+    });
+
     it('separates two routes that share a limit and a caller', () => {
       // The key includes Controller.handler, so `POST /comments` and
       // `POST /videos` cannot drain each other's budget.

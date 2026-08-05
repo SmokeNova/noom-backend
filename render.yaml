@@ -74,3 +74,11 @@ services:
       # correct precisely because `plan: free` cannot scale past one instance.
       - key: SENTRY_DSN
         sync: false
+      # Transcripts, chapters and suggested titles (§12). A Google AI Studio
+      # key. Leave it unset to deploy without the feature: `/me` reports
+      # `aiEnabled: false` and the web app hides the whole surface rather than
+      # offering something that 503s.
+      - key: GENAI_API_KEY
+        sync: false
+      - key: GENAI_MODEL
+        value: gemini-3.6-flash

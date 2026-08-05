@@ -47,6 +47,8 @@ export function videoRow(over: Partial<VideoRow> = {}): VideoRow {
     recordingMode: 'screen',
     hasAudio: true,
     transcriptStatus: 'none',
+    transcriptStartedAt: null,
+    transcriptError: null,
     summary: null,
     aiTitleSuggested: null,
     viewCount: 0,
@@ -65,11 +67,12 @@ export function profileRow(over: Record<string, unknown> = {}) {
     displayName: 'Maya',
     avatarUrl: null,
     role: null,
-    workspaceName: null,
     defaultVisibility: 'link' as const,
+    transcriptsEnabled: true,
     onboardingCompletedAt: new Date('2026-08-01T00:00:00Z'),
     videoCount: 0,
     storageBytes: 0,
+    transcriptCount: 0,
     ...over,
   };
 }

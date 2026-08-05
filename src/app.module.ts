@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ZodValidationPipe } from 'nestjs-zod';
+import { AiModule } from './ai/ai.module';
 import { AppController } from './app.controller';
 import { AuthModule } from './auth/auth.module';
 import { CommentsModule } from './comments/comments.module';
@@ -10,6 +11,7 @@ import { ProxyGuard } from './common/guards/proxy.guard';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { ConfigModule } from './config/config.module';
 import { DatabaseModule } from './db/database.module';
+import { FoldersModule } from './folders/folders.module';
 import { GovernorModule } from './governor/governor.module';
 import { HealthModule } from './health/health.module';
 import { JobsModule } from './jobs/jobs.module';
@@ -17,15 +19,16 @@ import { RateLimitModule } from './ratelimit/ratelimit.module';
 import { SharingModule } from './sharing/sharing.module';
 import { StorageModule } from './storage/storage.module';
 import { SystemModule } from './system/system.module';
+import { TranscriptsModule } from './transcripts/transcripts.module';
 import { UploadModule } from './upload/upload.module';
 import { UsersModule } from './users/users.module';
 import { VideosModule } from './videos/videos.module';
 import { ViewsModule } from './views/views.module';
 
 /**
- * The remaining feature modules (transcripts, folders) land alongside these as
- * each phase in §20 is built. Everything above them is the infrastructure they
- * all depend on.
+ * Feature modules sit on top of the infrastructure ones above them, and the
+ * order here is the dependency order: `FoldersModule` is below `VideosModule`
+ * because it imports it (see its own note on why the edge runs that way).
  */
 @Module({
   imports: [
@@ -37,7 +40,10 @@ import { ViewsModule } from './views/views.module';
     StorageModule,
     GovernorModule,
     VideosModule,
+    FoldersModule,
     UploadModule,
+    AiModule,
+    TranscriptsModule,
     SharingModule,
     CommentsModule,
     ViewsModule,
