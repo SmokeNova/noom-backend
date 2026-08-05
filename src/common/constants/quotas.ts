@@ -64,6 +64,37 @@ export const RECORDING = {
   maxBytes: 150 * MIB,
 } as const;
 
+/**
+ * Profile pictures. One per account, replaced rather than accumulated.
+ *
+ * The split between the three numbers is the whole design. **`maxBytes` is the
+ * control** — it is signed into the presigned PUT and re-checked against
+ * `HeadObject` afterwards, so it is enforced by the bucket and then by us.
+ * `size` and `minSourceSize` are the *browser's* recipe: the picker refuses a
+ * source smaller than 240 px (upscaling it into a 512 px circle is mush, and
+ * telling someone that before they wait for an upload is kinder than after) and
+ * re-encodes whatever it is given to a square JPEG at `size`. That re-encode is
+ * why `maxBytes` can be as small as 2 MiB without anyone ever meeting it: a
+ * 512 × 512 JPEG at quality 0.85 is ~60 KB, so the ceiling exists for a client
+ * that is not ours rather than for a user with a large photo.
+ */
+export const AVATAR = {
+  /** The square the browser re-encodes to. 2× a 256 px render on a retina panel. */
+  size: 512,
+  /** Refused in the picker, before anything is uploaded. */
+  minSourceSize: 240,
+  /** JPEG quality for the re-encode. */
+  quality: 0.85,
+  /** The server's ceiling, and the only number here that is enforced. */
+  maxBytes: 2 * MIB,
+  /** What a presigned avatar PUT may declare. An allow-list, never a parse. */
+  contentTypes: ['image/jpeg', 'image/png', 'image/webp'],
+  /** How long an avatar PUT URL stays valid. Small object, short window. */
+  putUrlTtlSec: 5 * 60,
+  /** How long the presigned GET on `/me` lasts. Re-minted on every read. */
+  getUrlTtlSec: 6 * 60 * 60,
+} as const;
+
 /** The six reactions allowed on a comment (§10.3). */
 export const COMMENT_REACTIONS = ['👍', '❤️', '😂', '🎉', '🤔', '👀'] as const;
 

@@ -25,7 +25,16 @@ export interface WatchResponse {
   /** Presigned GET, minted only after `VideoAccessGuard` allowed this caller. */
   playbackUrl: string | null;
 
-  owner: { name: string; initials: string };
+  /**
+   * `avatarUrl` is a presigned GET, or null for an owner who has not set a
+   * picture — in which case the page renders `initials`, which is why both are
+   * sent rather than one being derived from the other's absence.
+   *
+   * This is the only thing about the owner a viewer learns, and it is the same
+   * thing the Settings page warns it will be: a name and a face on every video
+   * they share.
+   */
+  owner: { name: string; initials: string; avatarUrl: string | null };
 
   viewCount: number;
   commentCount: number;
@@ -56,7 +65,7 @@ export interface WatchResponse {
 
 export function toWatchResponse(
   row: VideoRow,
-  owner: { name: string },
+  owner: { name: string; avatarUrl: string | null },
   role: AccessRole,
   urls: { thumbnailUrl: string | null; playbackUrl: string | null },
 ): WatchResponse {
@@ -72,7 +81,7 @@ export function toWatchResponse(
     createdAt: row.createdAt.toISOString(),
     thumbnailUrl: urls.thumbnailUrl,
     playbackUrl: urls.playbackUrl,
-    owner: { name: owner.name, initials: initialsOf(owner.name) },
+    owner: { name: owner.name, initials: initialsOf(owner.name), avatarUrl: owner.avatarUrl },
     viewCount: row.viewCount,
     commentCount: row.commentCount,
     hasTranscript: row.transcriptStatus === 'ready',

@@ -36,10 +36,20 @@ export const storageKeys = {
    */
   video: (videoId: string, ext: VideoExtension) => `videos/${videoId}/source.${ext}`,
   thumbnail: (videoId: string) => `thumbs/${videoId}.jpg`,
-  avatar: (userId: string) => `avatars/${userId}.jpg`,
+  /**
+   * **Versioned, not fixed.** `avatars/<userId>.jpg` would be one key overwritten
+   * in place, which is tidier and wrong: the URL the browser holds is a presigned
+   * GET on that key, so every cache between here and the user goes on serving
+   * yesterday's picture after a replacement. A fresh object id per upload makes
+   * the new avatar a new URL, and the old object is deleted explicitly — which is
+   * what keeps "one picture per user" true of the bucket and not just of the row.
+   */
+  avatar: (userId: string, objectId: string, ext: AvatarExtension) =>
+    `avatars/${userId}/${objectId}.${ext}`,
 } as const;
 
 export type VideoExtension = 'mp4' | 'webm';
+export type AvatarExtension = 'jpg' | 'png' | 'webp';
 
 /**
  * The only containers an upload may declare, and the extension each maps to.
@@ -58,6 +68,43 @@ const VIDEO_CONTAINERS: Record<string, VideoExtension> = {
 export function videoExtensionFor(mimeType: string): VideoExtension | null {
   const base = mimeType.split(';')[0].trim().toLowerCase();
   return VIDEO_CONTAINERS[base] ?? null;
+}
+
+/** The same allow-list, for profile pictures. `AVATAR.contentTypes` mirrors it. */
+const AVATAR_CONTAINERS: Record<string, AvatarExtension> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+export function avatarExtensionFor(mimeType: string): AvatarExtension | null {
+  const base = mimeType.split(';')[0].trim().toLowerCase();
+  return AVATAR_CONTAINERS[base] ?? null;
+}
+
+const AVATAR_OBJECT_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/;
+
+/**
+ * Whether `key` is an avatar key this user's own upload could have produced.
+ *
+ * This is a security check, not a tidiness one. The avatar flow hands the client
+ * a presigned PUT and takes the key back on the commit call, so without this a
+ * caller could commit **any** key in the bucket — `videos/<someone-else>/source.mp4`
+ * — and `/me` would hand them a presigned GET on it. Naming the owner segment
+ * closes that: an avatar key that passes here can only be under this user's own
+ * prefix.
+ *
+ * The owner segment is compared as a string rather than interpolated into a
+ * regular expression, so a user id containing regex metacharacters cannot widen
+ * the pattern.
+ */
+export function isAvatarKeyFor(userId: string, key: string): boolean {
+  const parts = key.split('/');
+  if (parts.length !== 3) return false;
+
+  const [prefix, owner, object] = parts;
+  return prefix === 'avatars' && owner === userId && AVATAR_OBJECT_RE.test(object);
 }
 
 /** `ceil(sizeBytes / PART_SIZE)`, clamped to at least one part for a 0-byte declare. */

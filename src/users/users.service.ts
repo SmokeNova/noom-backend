@@ -1,14 +1,24 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { TRANSCRIPTION_PROVIDER, type TranscriptionProvider } from '../ai/ai.port';
 import type { SessionUser } from '../auth/auth.service';
-import { QUOTAS } from '../common/constants/quotas';
+import { AVATAR, QUOTAS } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { APP_STATE_ID, appState, userProfile } from '../db/schema';
+import { StorageGovernorService } from '../governor/storage-governor.service';
+import {
+  avatarExtensionFor,
+  isAvatarKeyFor,
+  STORAGE_PROVIDER,
+  storageKeys,
+} from '../storage/storage.constants';
+import type { StorageProvider } from '../storage/storage.port';
 import type {
   CompleteOnboardingInput,
   UpdatePreferencesInput,
 } from './dto/complete-onboarding.dto';
+import type { AvatarUploadUrlInput, UpdateProfileInput } from './dto/profile.dto';
 import { loadUserProfile, type UserProfileRow } from './user-profile.repository';
 
 /**
@@ -27,6 +37,11 @@ export interface MeResponse {
   };
   profile: {
     displayName: string | null;
+    /**
+     * A **presigned GET**, minted on every read, or null for an account with no
+     * picture. The row holds the object key; see `user_profile.avatar_key` for
+     * why a URL is the one thing that must not be stored.
+     */
     avatarUrl: string | null;
     role: string | null;
     defaultVisibility: UserProfileRow['defaultVisibility'];
@@ -92,6 +107,8 @@ export class UsersService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(TRANSCRIPTION_PROVIDER) private readonly ai: TranscriptionProvider,
+    @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
+    private readonly governor: StorageGovernorService,
   ) {}
 
   async getMe(user: SessionUser): Promise<MeResponse> {
@@ -154,11 +171,166 @@ export class UsersService {
     return this.toResponse(user, updated ?? existing, await this.uploadsEnabled());
   }
 
-  private toResponse(
+  /**
+   * The Account card's name field (`PATCH /me/profile`).
+   *
+   * Separate from `updatePreferences` for the reason in `profile.dto.ts`: this
+   * is the name every viewer sees on every shared video, and a route called
+   * "preferences" is the wrong place for it. The write is the same shape —
+   * `existing` first so a profile row the sign-up hook failed to create is healed
+   * rather than 500ing here (§5.2).
+   */
+  async updateProfile(user: SessionUser, input: UpdateProfileInput): Promise<MeResponse> {
+    const existing = await loadUserProfile(this.db, user.id, user.name);
+
+    const [updated] = await this.db
+      .update(userProfile)
+      .set({ displayName: input.displayName })
+      .where(eq(userProfile.userId, user.id))
+      .returning();
+
+    return this.toResponse(user, updated ?? existing, await this.uploadsEnabled());
+  }
+
+  /**
+   * Step one of a picture change: somewhere to write it, and nothing else.
+   *
+   * No row is touched here. An upload URL that had already changed the profile
+   * would leave an account pointing at an object that may never arrive — so the
+   * key is minted, handed out, and only becomes the user's avatar when
+   * `commitAvatar` has seen the object with `HeadObject`. The cost is an
+   * orphaned object if the client walks away mid-upload; `storage-sweeper.job.ts`
+   * collects those.
+   */
+  async avatarUploadUrl(
+    user: SessionUser,
+    input: AvatarUploadUrlInput,
+  ): Promise<{ key: string; url: string; expiresInSec: number; maxBytes: number }> {
+    const ext = avatarExtensionFor(input.contentType);
+    if (!ext) {
+      // Unreachable through the DTO's enum; here because the two allow-lists are
+      // in different files and only one of them derives the extension.
+      throw new BadRequestException({
+        error: 'unsupported_image_type',
+        message: 'A profile picture must be a JPEG, PNG or WebP image.',
+      });
+    }
+
+    const key = storageKeys.avatar(user.id, randomUUID(), ext);
+    const url = await this.storage.signPutUrl(
+      key,
+      input.contentType,
+      AVATAR.putUrlTtlSec,
+      input.sizeBytes,
+    );
+
+    return { key, url, expiresInSec: AVATAR.putUrlTtlSec, maxBytes: AVATAR.maxBytes };
+  }
+
+  /**
+   * Step two: verify the object, adopt it, and delete the one it replaces.
+   *
+   * The ordering matters and is the opposite of the obvious one. The row is
+   * pointed at the new key **first**, and only then is the old object deleted —
+   * so a crash in between leaves an orphan the sweeper collects, rather than an
+   * account whose avatar key names an object that is already gone. One of those
+   * failure modes costs 60 KB until a job runs; the other is a broken picture on
+   * every page until someone uploads a new one.
+   *
+   * The size written to the ledger is `HeadObject`'s, never the declared one
+   * (§2.6.4 invariant 3).
+   */
+  async commitAvatar(user: SessionUser, key: string): Promise<MeResponse> {
+    if (!isAvatarKeyFor(user.id, key)) {
+      throw new BadRequestException({
+        error: 'invalid_avatar_key',
+        message: 'That is not an upload this account started.',
+      });
+    }
+
+    const head = await this.storage.head(key);
+    if (!head) {
+      throw new BadRequestException({
+        error: 'avatar_not_uploaded',
+        message: "The image didn't finish uploading. Try again.",
+      });
+    }
+
+    if (head.sizeBytes > AVATAR.maxBytes) {
+      /**
+       * Belt and braces: `Content-Length` is signed into the PUT, so B2 has
+       * already refused anything of a different size. This is the check that
+       * survives a provider which does not enforce it — the same reasoning that
+       * keeps the part-count ceiling around next to the signed length (§2.6.3).
+       */
+      await this.storage.delete(key).catch(() => undefined);
+      throw new BadRequestException({
+        error: 'avatar_too_large',
+        message: `A profile picture may not exceed ${AVATAR.maxBytes} bytes.`,
+      });
+    }
+
+    const existing = await loadUserProfile(this.db, user.id, user.name);
+    const previousKey = existing.avatarKey;
+    const previousBytes = existing.avatarBytes;
+
+    const [updated] = await this.db
+      .update(userProfile)
+      .set({ avatarKey: key, avatarBytes: head.sizeBytes })
+      .where(eq(userProfile.userId, user.id))
+      .returning();
+
+    await this.governor.recordAddition(head.sizeBytes);
+
+    if (previousKey && previousKey !== key) {
+      await this.discardAvatarObject(previousKey, previousBytes);
+    }
+
+    return this.toResponse(user, updated ?? existing, await this.uploadsEnabled());
+  }
+
+  /** Back to initials. Same ordering as a replacement: row first, object second. */
+  async removeAvatar(user: SessionUser): Promise<MeResponse> {
+    const existing = await loadUserProfile(this.db, user.id, user.name);
+
+    if (!existing.avatarKey) return this.toResponse(user, existing, await this.uploadsEnabled());
+
+    const [updated] = await this.db
+      .update(userProfile)
+      .set({ avatarKey: null, avatarBytes: 0 })
+      .where(eq(userProfile.userId, user.id))
+      .returning();
+
+    await this.discardAvatarObject(existing.avatarKey, existing.avatarBytes);
+
+    return this.toResponse(user, updated ?? existing, await this.uploadsEnabled());
+  }
+
+  /**
+   * Deletes an avatar object and hands its bytes back.
+   *
+   * A failed delete is logged and swallowed rather than thrown: the row already
+   * says the object is not this account's picture any more, so failing the
+   * request would report an error for a change that did happen. The ledger is
+   * only credited when the object is actually gone, which leaves it
+   * *over*-counting on failure — the safe direction, and the one the reconcile
+   * corrects (§2.6.4 step 5).
+   */
+  private async discardAvatarObject(key: string, bytes: number): Promise<void> {
+    try {
+      await this.storage.delete(key);
+    } catch (error) {
+      this.logger.warn(`Could not delete the previous avatar ${key}: ${String(error)}`);
+      return;
+    }
+    await this.governor.recordDeletion(bytes);
+  }
+
+  private async toResponse(
     user: SessionUser,
     profile: UserProfileRow,
     uploadsEnabled: boolean,
-  ): MeResponse {
+  ): Promise<MeResponse> {
     return {
       user: {
         id: user.id,
@@ -169,7 +341,7 @@ export class UsersService {
       },
       profile: {
         displayName: profile.displayName,
-        avatarUrl: profile.avatarUrl,
+        avatarUrl: await this.signAvatar(profile.avatarKey),
         role: profile.role,
         defaultVisibility: profile.defaultVisibility,
         transcriptsEnabled: profile.transcriptsEnabled,
@@ -189,6 +361,25 @@ export class UsersService {
       uploadsEnabled,
       aiEnabled: this.ai.enabled,
     };
+  }
+
+  /**
+   * A presigned GET for the avatar, or null.
+   *
+   * `GET /me` is on the critical path of every protected server render, so this
+   * has to be free: it is an HMAC over a string, no network call and no round
+   * trip to the bucket. Errors are swallowed to null — a signature that could not
+   * be produced is a missing picture, not a failed session check, and the whole
+   * app hangs off this response.
+   */
+  private async signAvatar(key: string | null): Promise<string | null> {
+    if (!key) return null;
+    try {
+      return await this.storage.signGetUrl(key, AVATAR.getUrlTtlSec);
+    } catch (error) {
+      this.logger.warn(`Could not sign avatar ${key}: ${String(error)}`);
+      return null;
+    }
   }
 
   /**

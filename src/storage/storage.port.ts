@@ -15,6 +15,12 @@ export interface BucketUsage {
   objectCount: number;
 }
 
+export interface StoredObject {
+  key: string;
+  sizeBytes: number;
+  lastModified: Date | null;
+}
+
 /**
  * The only seam between the app and its object store.
  *
@@ -65,8 +71,23 @@ export interface StorageProvider {
 
   abortMultipart(key: string, uploadId: string): Promise<void>;
 
-  /** A presigned PUT for a single small object (thumbnail, avatar). */
-  signPutUrl(key: string, contentType: string, ttlSec?: number): Promise<string>;
+  /**
+   * A presigned PUT for a single small object (thumbnail, avatar).
+   *
+   * `contentLength`, when given, is **signed** rather than advertised — the same
+   * mechanism the multipart part URLs use, and for the same reason: B2 then
+   * refuses a body of any other size with `403 SignatureDoesNotMatch`, so the
+   * ceiling is the bucket's rather than a number we hope the client respects.
+   * The poster-frame path omits it because the browser knows the JPEG's size
+   * only after it has encoded it, and one frame is bounded by the canvas anyway;
+   * the avatar path passes it because it is a user-chosen file.
+   */
+  signPutUrl(
+    key: string,
+    contentType: string,
+    ttlSec?: number,
+    contentLength?: number,
+  ): Promise<string>;
 
   /** A presigned GET. `<video src>` issues Range requests straight at it (§8.3). */
   signGetUrl(key: string, ttlSec?: number): Promise<string>;
@@ -103,4 +124,17 @@ export interface StorageProvider {
    * objects, which at our object count is free and irrelevant.
    */
   bucketUsage(): Promise<BucketUsage>;
+
+  /**
+   * Every object under `prefix`.
+   *
+   * Added for the sweeper's avatar orphan hunt (§15.3). The avatar flow mints a
+   * presigned PUT and only adopts the object once it has landed, so a client that
+   * uploads and then walks away leaves an object no row names — invisible to
+   * anything that reads the database, and billed. Listing the prefix and
+   * subtracting the keys the rows *do* name is the only way to see it, and it is
+   * the same shape as the reconcile's answer to "what does the bucket actually
+   * hold": ask the bucket.
+   */
+  list(prefix: string): Promise<StoredObject[]>;
 }

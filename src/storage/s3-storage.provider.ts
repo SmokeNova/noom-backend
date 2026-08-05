@@ -13,7 +13,13 @@ import {
   UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import type { BucketUsage, CompletedPart, ObjectHead, StorageProvider } from './storage.port';
+import type {
+  BucketUsage,
+  CompletedPart,
+  ObjectHead,
+  StorageProvider,
+  StoredObject,
+} from './storage.port';
 import { PART_URL_TTL_SEC, PLAYBACK_URL_TTL_SEC } from './storage.constants';
 
 export interface S3StorageOptions {
@@ -150,11 +156,39 @@ export class S3StorageProvider implements StorageProvider {
     );
   }
 
-  async signPutUrl(key: string, contentType: string, ttlSec = PART_URL_TTL_SEC): Promise<string> {
+  async signPutUrl(
+    key: string,
+    contentType: string,
+    ttlSec = PART_URL_TTL_SEC,
+    contentLength?: number,
+  ): Promise<string> {
     return getSignedUrl(
       this.client,
-      new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: contentType }),
-      { expiresIn: ttlSec },
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        ContentType: contentType,
+        ...(contentLength === undefined ? {} : { ContentLength: contentLength }),
+      }),
+      {
+        expiresIn: ttlSec,
+        /**
+         * Signed only on the declared-length path, and then both headers
+         * together.
+         *
+         * `content-length` is the ceiling (see the port). `content-type` rides
+         * with it because the two are one guarantee: the type is echoed back as a
+         * response header on the presigned GET, so leaving it unsigned would let
+         * whoever holds the URL store a `text/html` body under a key we minted.
+         * The poster-frame path is left exactly as it was verified against the
+         * live bucket — its key is server-derived and only its owner can obtain
+         * the URL, so there is nothing to buy there and a signature the browser
+         * must match exactly to lose.
+         */
+        ...(contentLength === undefined
+          ? {}
+          : { signableHeaders: new Set(['content-type', 'content-length']) }),
+      },
     );
   }
 
@@ -233,6 +267,34 @@ export class S3StorageProvider implements StorageProvider {
 
     this.logger.debug(`Bucket usage: ${objectCount} objects, ${totalBytes} bytes`);
     return { totalBytes, objectCount };
+  }
+
+  async list(prefix: string): Promise<StoredObject[]> {
+    const objects: StoredObject[] = [];
+    let continuationToken: string | undefined;
+
+    do {
+      const page = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+          MaxKeys: 1000,
+        }),
+      );
+
+      for (const object of page.Contents ?? []) {
+        if (!object.Key) continue;
+        objects.push({
+          key: object.Key,
+          sizeBytes: object.Size ?? 0,
+          lastModified: object.LastModified ?? null,
+        });
+      }
+      continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    return objects;
   }
 }
 

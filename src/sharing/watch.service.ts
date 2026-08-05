@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import type { Response } from 'express';
+import { AVATAR } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { user as userTable, userProfile } from '../db/schema';
 import { PLAYBACK_URL_TTL_SEC, STORAGE_PROVIDER } from '../storage/storage.constants';
@@ -153,14 +154,28 @@ export class WatchService {
    * rather than a failure: the profile row is recreated on read (§5.2), so its
    * absence is a race, not a broken video.
    */
-  private async ownerOf(ownerId: string): Promise<{ name: string }> {
+  private async ownerOf(ownerId: string): Promise<{ name: string; avatarUrl: string | null }> {
     const [row] = await this.db
-      .select({ name: userTable.name, displayName: userProfile.displayName })
+      .select({
+        name: userTable.name,
+        displayName: userProfile.displayName,
+        avatarKey: userProfile.avatarKey,
+      })
       .from(userTable)
       .leftJoin(userProfile, eq(userProfile.userId, userTable.id))
       .where(eq(userTable.id, ownerId))
       .limit(1);
 
-    return { name: row?.displayName ?? row?.name ?? 'Someone' };
+    /**
+     * The avatar is signed here rather than joined as a URL for the same reason
+     * `/me` does it: the column holds a key, and a presigned GET expires. A
+     * signature that cannot be produced degrades to initials — a missing picture
+     * must not fail a watch page.
+     */
+    const avatarUrl = row?.avatarKey
+      ? await this.storage.signGetUrl(row.avatarKey, AVATAR.getUrlTtlSec).catch(() => null)
+      : null;
+
+    return { name: row?.displayName ?? row?.name ?? 'Someone', avatarUrl };
   }
 }

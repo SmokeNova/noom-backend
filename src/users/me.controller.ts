@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Patch,
   Post,
+  Put,
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -14,6 +16,7 @@ import type { SessionUser } from '../auth/auth.service';
 import { RateLimit } from '../ratelimit/ratelimit.decorator';
 import { RateLimitGuard } from '../ratelimit/ratelimit.guard';
 import { CompleteOnboardingDto, UpdatePreferencesDto } from './dto/complete-onboarding.dto';
+import { AvatarUploadUrlDto, CommitAvatarDto, UpdateProfileDto } from './dto/profile.dto';
 import { UsersService, type MeResponse } from './users.service';
 
 /**
@@ -69,5 +72,53 @@ export class MeController {
     @Body() body: UpdatePreferencesDto,
   ): Promise<MeResponse> {
     return this.users.updatePreferences(user, body);
+  }
+
+  /** The Account card's display name. No email — see `profile.dto.ts`. */
+  @Patch('profile')
+  @RateLimit({ limit: 60, windowSec: 3600, scope: 'user' })
+  updateProfile(
+    @CurrentUser() user: SessionUser,
+    @Body() body: UpdateProfileDto,
+  ): Promise<MeResponse> {
+    return this.users.updateProfile(user, body);
+  }
+
+  /**
+   * A presigned PUT for a profile picture, and nothing else — no row is written
+   * until `PUT /me/avatar` has seen the object land (§8.1's pattern, applied to
+   * a much smaller object).
+   *
+   * 200 rather than 201: it creates nothing here. The limit is tighter than the
+   * other writes on this controller because each call mints a capability to
+   * write into the bucket, and a picture is something a person changes once in a
+   * while rather than twenty times an hour.
+   */
+  @Post('avatar/upload-url')
+  @HttpCode(HttpStatus.OK)
+  @RateLimit({ limit: 10, windowSec: 3600, scope: 'user' })
+  avatarUploadUrl(@CurrentUser() user: SessionUser, @Body() body: AvatarUploadUrlDto) {
+    return this.users.avatarUploadUrl(user, body);
+  }
+
+  /** Adopts an uploaded object as the avatar, and deletes the one it replaces. */
+  @Put('avatar')
+  @RateLimit({ limit: 10, windowSec: 3600, scope: 'user' })
+  commitAvatar(
+    @CurrentUser() user: SessionUser,
+    @Body() body: CommitAvatarDto,
+  ): Promise<MeResponse> {
+    return this.users.commitAvatar(user, body.key);
+  }
+
+  /**
+   * Back to initials. Answers the full `GET /me` body like every other write
+   * here, so the Settings page re-renders from the server's view of the row
+   * rather than from what it just asked for.
+   */
+  @Delete('avatar')
+  @RateLimit({ limit: 20, windowSec: 3600, scope: 'user' })
+  removeAvatar(@CurrentUser() user: SessionUser): Promise<MeResponse> {
+    return this.users.removeAvatar(user);
   }
 }

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { SentryModule } from '@sentry/nestjs/setup';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { AiModule } from './ai/ai.module';
 import { AppController } from './app.controller';
@@ -32,6 +33,18 @@ import { ViewsModule } from './views/views.module';
  */
 @Module({
   imports: [
+    /**
+     * First, and with no `SentryGlobalFilter` alongside it.
+     *
+     * `instrument.ts` initialises the SDK before anything is imported; this
+     * module is what gives it Nest's request lifecycle, so a captured error
+     * arrives with the route, the span and the request context attached instead
+     * of as a bare stack. The *reporting* stays in `AllExceptionsFilter` — a
+     * global filter never re-throws, so a second one would receive nothing, and
+     * the one that answers the request is the one that knows the status code.
+     * With no `SENTRY_DSN` all of this is inert.
+     */
+    SentryModule.forRoot(),
     ConfigModule,
     DatabaseModule,
     CommonModule,
