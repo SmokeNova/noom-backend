@@ -20,10 +20,10 @@ const profile = (overrides: Partial<UserProfileRow> = {}): UserProfileRow =>
     displayName: 'Maya Kern',
     avatarUrl: null,
     role: null,
-    workspaceName: null,
     defaultVisibility: 'private',
     transcriptsEnabled: true,
     onboardingCompletedAt: null,
+    transcriptCount: 0,
     videoCount: 3,
     storageBytes: 1024,
     createdAt: new Date('2026-08-02T00:00:00Z'),
@@ -69,7 +69,6 @@ describe('UsersService', () => {
           displayName: 'Maya Kern',
           avatarUrl: null,
           role: null,
-          workspaceName: null,
           defaultVisibility: 'private',
           transcriptsEnabled: true,
         },
@@ -79,6 +78,8 @@ describe('UsersService', () => {
           maxVideos: QUOTAS.maxVideosPerUser,
           maxVideoDurationSec: QUOTAS.maxVideoDurationSec,
           storageBytes: 1024,
+          transcriptCount: 0,
+          maxTranscripts: QUOTAS.maxTranscriptsPerUser,
         },
         uploadsEnabled: true,
         aiEnabled: true,
@@ -136,7 +137,6 @@ describe('UsersService', () => {
     const input = {
       displayName: 'Maya K.',
       role: 'Engineer',
-      workspaceName: "Maya's workspace",
       defaultVisibility: 'link',
       transcriptsEnabled: true,
     } as const;
@@ -152,7 +152,6 @@ describe('UsersService', () => {
       expect(payloadOf(builder, 'set')).toMatchObject({
         displayName: 'Maya K.',
         role: 'Engineer',
-        workspaceName: "Maya's workspace",
         defaultVisibility: 'link',
       });
       expect(payloadOf(builder, 'set')?.onboardingCompletedAt).toBeInstanceOf(Date);
@@ -187,7 +186,7 @@ describe('UsersService', () => {
         transcriptsEnabled: true,
       });
 
-      expect(payloadOf(builder, 'set')).toMatchObject({ role: null, workspaceName: null });
+      expect(payloadOf(builder, 'set')).toMatchObject({ role: null });
     });
   });
 

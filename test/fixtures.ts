@@ -67,12 +67,12 @@ export function profileRow(over: Record<string, unknown> = {}) {
     displayName: 'Maya',
     avatarUrl: null,
     role: null,
-    workspaceName: null,
     defaultVisibility: 'link' as const,
     transcriptsEnabled: true,
     onboardingCompletedAt: new Date('2026-08-01T00:00:00Z'),
     videoCount: 0,
     storageBytes: 0,
+    transcriptCount: 0,
     ...over,
   };
 }

@@ -29,7 +29,6 @@ export interface MeResponse {
     displayName: string | null;
     avatarUrl: string | null;
     role: string | null;
-    workspaceName: string | null;
     defaultVisibility: UserProfileRow['defaultVisibility'];
     /** Whether a new recording gets a transcript without being asked (§12). */
     transcriptsEnabled: boolean;
@@ -52,12 +51,18 @@ export interface MeResponse {
    * minutes" of its own. `storageBytes` is reported but **not** capped — see
    * the note on `QUOTAS` — so there is deliberately no `maxStorageBytes` here
    * for a meter to divide by.
+   *
+   * `transcriptCount` looks like a third of the same thing and behaves
+   * differently: it counts generations, it is never given back, and the two
+   * meters therefore need different copy. See `user_profile.transcript_count`.
    */
   usage: {
     videoCount: number;
     maxVideos: number;
     maxVideoDurationSec: number;
     storageBytes: number;
+    transcriptCount: number;
+    maxTranscripts: number;
   };
   /**
    * The global upload kill switch (§2.6.4 step 6). Advisory here: it exists so
@@ -114,7 +119,6 @@ export class UsersService {
       .set({
         displayName: input.displayName,
         role: input.role ?? null,
-        workspaceName: input.workspaceName ?? null,
         defaultVisibility: input.defaultVisibility,
         transcriptsEnabled: input.transcriptsEnabled,
         onboardingCompletedAt: existing.onboardingCompletedAt ?? new Date(),
@@ -167,7 +171,6 @@ export class UsersService {
         displayName: profile.displayName,
         avatarUrl: profile.avatarUrl,
         role: profile.role,
-        workspaceName: profile.workspaceName,
         defaultVisibility: profile.defaultVisibility,
         transcriptsEnabled: profile.transcriptsEnabled,
       },
@@ -180,6 +183,8 @@ export class UsersService {
         maxVideos: QUOTAS.maxVideosPerUser,
         maxVideoDurationSec: QUOTAS.maxVideoDurationSec,
         storageBytes: profile.storageBytes,
+        transcriptCount: profile.transcriptCount,
+        maxTranscripts: QUOTAS.maxTranscriptsPerUser,
       },
       uploadsEnabled,
       aiEnabled: this.ai.enabled,

@@ -50,6 +50,20 @@
       "when": 1785877859665,
       "tag": "0006_transcript_generated_by_set_null",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1785945702231,
+      "tag": "0007_transcript_quota_counter",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1785945719678,
+      "tag": "0008_drop_workspace_name",
+      "breakpoints": true
     }
   ]
 }

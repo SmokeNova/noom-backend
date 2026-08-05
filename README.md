@@ -363,6 +363,21 @@ writes `transcript_status = 'generating'`, returns 202 and calls Gemini on a det
 cannot block: the web app's proxy gives up at 15 s and a transcription takes longer than that.
 The client polls `GET /videos/:id` — the status is on the video row.
 
+**Ten transcripts per account, and the allowance is never refunded.**
+`user_profile.transcript_count` is a monotonic counter rather than a `count(*)` over `transcripts`,
+because it rations something different from every other quota here. `videoCount` rations _stored
+bytes_, which a delete genuinely returns. A transcript rations a **model call already made** — the
+free tier is denominated in requests per day, the request was spent when the audio went out, and
+deleting the row does not un-call the API. A `count(*)` would refund on delete and make the cap
+bypassable by delete-then-regenerate.
+
+The counter is incremented **on success, in the same transaction as the transcript** — charging at
+`start()` would bill for a `provider_error` the caller got nothing from. The check and the
+increment are not atomic with each other, so two runs starting at nine can both land: an overrun
+bounded by `MAX_CONCURRENT_TRANSCRIPTIONS`, worth one extra request, erring toward the user.
+`start()` refuses with `403 transcript_quota_exceeded` before parsing anything, and `GET /me`
+carries `usage.transcriptCount` / `usage.maxTranscripts` so the web app can meter it.
+
 **Which model wrote a transcript is stored and never returned.** `transcripts.model` is written on
 every row — it is what makes a provider change or a bad batch traceable — but it is absent from
 `TranscriptResponse`. No caller has a decision that turns on it, and a name in a response is a name

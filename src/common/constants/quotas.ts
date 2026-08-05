@@ -26,6 +26,14 @@ export const QUOTAS = {
    * per-video ceiling is what makes the *global* budget below enforceable.
    */
   maxVideosPerUser: 10,
+  /**
+   * Ten **generations**, not ten stored transcripts, and they do not come back.
+   *
+   * Unlike `maxVideosPerUser`, which rations stored bytes and is refunded on
+   * delete, this rations a model call that has already happened. See
+   * `user_profile.transcript_count`.
+   */
+  maxTranscriptsPerUser: 10,
   maxVideoDurationSec: 300,
   maxVideoBytes: 150 * MIB,
   maxFoldersPerUser: 20,

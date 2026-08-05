@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -8,15 +9,16 @@ import {
   ServiceUnavailableException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   TRANSCRIPTION_PROVIDER,
   TranscriptionError,
   type TranscriptionProvider,
 } from '../ai/ai.port';
 import type { SessionUser } from '../auth/auth.service';
+import { QUOTAS } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
-import { transcripts, videos } from '../db/schema';
+import { transcripts, userProfile, videos } from '../db/schema';
 import type { VideoAccessContext } from '../sharing/video-access.guard';
 import { VideosService } from '../videos/videos.service';
 import type { VideoRow } from '../videos/video.response';
@@ -119,6 +121,20 @@ export class TranscriptsService {
     }
 
     /**
+     * The allowance, checked before anything is parsed and long before anything
+     * is sent. Ten generations per account, and they are not returned by
+     * deleting the transcript or the video — see `user_profile.transcript_count`
+     * for why this rations something different from `maxVideosPerUser`.
+     */
+    const used = await this.transcriptsUsed(user.id);
+    if (used >= QUOTAS.maxTranscriptsPerUser) {
+      throw new ForbiddenException({
+        error: 'transcript_quota_exceeded',
+        message: `You've used all ${QUOTAS.maxTranscriptsPerUser} transcripts on this account.`,
+      });
+    }
+
+    /**
      * `hasAudio` is set at finalize from the container's own tracks, so this is
      * the recording's own account of itself rather than a guess. Refusing here
      * saves a request against a daily quota to be told there is nothing to hear.
@@ -186,6 +202,22 @@ export class TranscriptsService {
     });
 
     return toTranscriptResponse(marked, null);
+  }
+
+  /**
+   * Generations spent by this account, from the profile counter rather than
+   * `count(*)` over `transcripts` — the two disagree the moment anything is
+   * deleted, and the counter is the one that is right. Zero if the profile row
+   * has not been created yet, which the read path repairs on its own (§5.2).
+   */
+  private async transcriptsUsed(userId: string): Promise<number> {
+    const [row] = await this.db
+      .select({ used: userProfile.transcriptCount })
+      .from(userProfile)
+      .where(eq(userProfile.userId, userId))
+      .limit(1);
+
+    return row?.used ?? 0;
   }
 
   /**
@@ -269,6 +301,27 @@ export class TranscriptsService {
             updatedAt: new Date(),
           })
           .where(eq(videos.id, video.id));
+
+        /**
+         * The quota is spent **here**, on success, and in the same transaction
+         * as the row it paid for.
+         *
+         * Not at `start()`: a `provider_error` or a timeout would then cost the
+         * user a generation they never received, which is the one way a
+         * ten-shot allowance can feel unfair. Not afterwards either — a crash
+         * between the write and the increment would hand out a free one.
+         *
+         * The check at `start()` and this increment are not atomic with respect
+         * to each other, so two runs that begin while the count is at nine can
+         * both land: the account ends on eleven. That overrun is bounded by
+         * `MAX_CONCURRENT_TRANSCRIPTIONS`, costs one extra free-tier request,
+         * and errs toward the user. A reservation ledger would close it and is
+         * not worth building for a counter that stops at ten.
+         */
+        await tx
+          .update(userProfile)
+          .set({ transcriptCount: sql`${userProfile.transcriptCount} + 1` })
+          .where(eq(userProfile.userId, userId));
       });
 
       this.logger.log(
@@ -320,6 +373,12 @@ export class TranscriptsService {
   async remove(user: SessionUser, videoId: string): Promise<void> {
     await this.videos.requireOwned(user, videoId);
 
+    /**
+     * **`transcript_count` is deliberately not decremented here.** Deleting the
+     * document does not un-spend the model call that produced it, and refunding
+     * would make the cap bypassable by deleting and regenerating. The UI warns
+     * before this is reached.
+     */
     await this.db.transaction(async (tx) => {
       await tx.delete(transcripts).where(eq(transcripts.videoId, videoId));
       await tx

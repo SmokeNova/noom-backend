@@ -16,8 +16,6 @@ export const completeOnboardingSchema = z
     /** Free-form self-description. Nothing authorizes on it. */
     role: z.string().trim().min(1).max(40).optional(),
 
-    workspaceName: z.string().trim().min(1).max(80).optional(),
-
     /**
      * Only `private` and `link` are offered. `restricted` is the third
      * `visibility` value but it is meaningless as a *default*: it means "only

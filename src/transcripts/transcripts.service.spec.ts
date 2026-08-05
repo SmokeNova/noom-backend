@@ -5,6 +5,7 @@ import { TranscriptionError, type TranscriptionProvider } from '../ai/ai.port';
 import type { VideosService } from '../videos/videos.service';
 import { normaliseMime, TranscriptsService } from './transcripts.service';
 import { MAX_AUDIO_BYTES, MAX_CONCURRENT_TRANSCRIPTIONS } from './transcripts.constants';
+import { QUOTAS } from '../common/constants/quotas';
 
 const AUDIO = Buffer.from('fake-opus-bytes');
 
@@ -58,6 +59,8 @@ describe('TranscriptsService.start', () => {
   beforeEach(() => {
     ctx = build();
     ctx.fake.update.mockReturnValue(queryResult([generatingRow()]));
+    // `transcriptsUsed` — the only `select` on this path. Fresh account.
+    ctx.fake.select.mockReturnValue(queryResult([{ used: 0 }]));
   });
 
   it('marks the row generating and answers before the model does', async () => {
@@ -164,6 +167,32 @@ describe('TranscriptsService.start', () => {
   });
 
   /**
+   * Ten generations per account, and the check runs before anything is parsed
+   * or sent — a request that cannot be honoured should not cost a model call to
+   * discover that.
+   */
+  it('refuses once the account has used its ten generations', async () => {
+    const spent = build();
+    spent.fake.select.mockReturnValue(queryResult([{ used: QUOTAS.maxTranscriptsPerUser }]));
+
+    await expect(
+      spent.service.start(TEST_USER, TEST_VIDEO_ID, AUDIO, 'audio/ogg'),
+    ).rejects.toMatchObject({ status: 403, response: { error: 'transcript_quota_exceeded' } });
+    expect(spent.provider.transcribe).not.toHaveBeenCalled();
+  });
+
+  it('allows the last one', async () => {
+    const last = build();
+    last.fake.select.mockReturnValue(queryResult([{ used: QUOTAS.maxTranscriptsPerUser - 1 }]));
+    last.fake.update.mockReturnValue(queryResult([generatingRow()]));
+
+    await expect(
+      last.service.start(TEST_USER, TEST_VIDEO_ID, AUDIO, 'audio/ogg'),
+    ).resolves.toMatchObject({ status: 'generating' });
+    await settle();
+  });
+
+  /**
    * Each run holds its audio buffer for as long as the model takes, on a 512 MB
    * instance. Past the cap the honest answer is a 503 the caller can retry.
    */
@@ -206,6 +235,40 @@ describe('TranscriptsService — the background run', () => {
     });
     // §12.3: never silently overwrite a title the owner typed.
     expect(patch).not.toHaveProperty('title');
+  });
+
+  /**
+   * The allowance is spent on success and inside the same transaction as the
+   * row it paid for — not at `start()`, where a provider failure would charge
+   * for a transcript the user never received.
+   */
+  it('charges the account one generation, in the transaction that stores it', async () => {
+    const ctx = build();
+    const marked = queryResult([generatingRow()]);
+    const stored = queryResult([videoRow()]);
+    const charged = queryResult([]);
+    ctx.fake.update
+      .mockReturnValueOnce(marked)
+      .mockReturnValueOnce(stored)
+      .mockReturnValueOnce(charged);
+
+    await ctx.service.start(TEST_USER, TEST_VIDEO_ID, AUDIO, 'audio/ogg');
+    await settle();
+
+    expect(payloadOf(charged, 'set')).toHaveProperty('transcriptCount');
+  });
+
+  it('charges nothing when the model fails', async () => {
+    const ctx = build({ transcribe: () => Promise.reject(new Error('socket hang up')) });
+    ctx.fake.update.mockReturnValue(queryResult([generatingRow()]));
+
+    await ctx.service.start(TEST_USER, TEST_VIDEO_ID, AUDIO, 'audio/ogg');
+    await settle();
+
+    const charged = ctx.fake.update.mock.results
+      .map((result) => payloadOf(result.value, 'set'))
+      .filter((patch) => patch && 'transcriptCount' in patch);
+    expect(charged).toHaveLength(0);
   });
 
   /**

@@ -38,12 +38,12 @@ const PROFILE_ROW = {
   displayName: 'Maya Kern',
   avatarUrl: null,
   role: 'Engineer',
-  workspaceName: "Maya's workspace",
   defaultVisibility: 'private',
   transcriptsEnabled: true,
   onboardingCompletedAt: null,
   videoCount: 0,
   storageBytes: 0,
+  transcriptCount: 0,
   createdAt: new Date('2026-08-02T00:00:00Z'),
 };
 
