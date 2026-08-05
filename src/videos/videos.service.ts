@@ -22,6 +22,7 @@ import {
   videoExtensionFor,
 } from '../storage/storage.constants';
 import type { StorageProvider } from '../storage/storage.port';
+import { downloadFilename } from './download-filename';
 import type { CreateVideoInput } from './dto/create-video.dto';
 import type { ListVideosQuery } from './dto/list-videos.dto';
 import type { UpdateVideoInput } from './dto/update-video.dto';
@@ -356,6 +357,26 @@ export class VideosService {
     const ttl =
       row.visibility === 'restricted' ? PLAYBACK_URL_TTL_RESTRICTED_SEC : PLAYBACK_URL_TTL_SEC;
     return this.storage.signGetUrl(row.storageKey, ttl);
+  }
+
+  /**
+   * The same object, signed to arrive as a file rather than as a page.
+   *
+   * Beside `signPlayback` and sharing its TTL policy for the same reason that
+   * one is public: a download and a playback are the same grant over the same
+   * bytes, so a change to how long either stays valid must not be able to apply
+   * to one and miss the other. Whether the caller is *allowed* to download is
+   * decided before this is reached, exactly as with playback.
+   */
+  async signDownload(row: VideoRow): Promise<string | null> {
+    if (row.status !== 'ready') return null;
+    const ttl =
+      row.visibility === 'restricted' ? PLAYBACK_URL_TTL_RESTRICTED_SEC : PLAYBACK_URL_TTL_SEC;
+    return this.storage.signDownloadUrl(
+      row.storageKey,
+      downloadFilename(row.title, row.slug, row.mimeType),
+      ttl,
+    );
   }
 
   /**

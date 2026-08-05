@@ -71,6 +71,24 @@ export interface StorageProvider {
   /** A presigned GET. `<video src>` issues Range requests straight at it (§8.3). */
   signGetUrl(key: string, ttlSec?: number): Promise<string>;
 
+  /**
+   * A presigned GET that arrives as a **file** rather than as a page.
+   *
+   * The difference from `signGetUrl` is one signed response header,
+   * `Content-Disposition: attachment`, and it is the whole reason this method
+   * exists. An `<a download>` pointing at a presigned URL does nothing useful:
+   * the `download` attribute is ignored cross-origin, so the browser follows the
+   * link and the viewer lands on a bucket URL playing their video, with the
+   * storage host in the address bar. Signing the header instead moves the
+   * decision to the response, where no same-origin rule applies — and because
+   * the header is part of what is signed, the filename cannot be edited by
+   * whoever holds the link.
+   *
+   * `filename` is used verbatim inside the header, so callers must have
+   * sanitised it first (see `downloadFilename`).
+   */
+  signDownloadUrl(key: string, filename: string, ttlSec?: number): Promise<string>;
+
   /** Authoritative object size. The byte ledger is only ever written from this. */
   head(key: string): Promise<ObjectHead | null>;
 

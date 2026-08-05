@@ -18,12 +18,23 @@ export interface TranscriptResponse {
   status: TranscriptStatus;
   /** Machine code for the last failure, or null. Never the provider's own text. */
   error: string | null;
+  /**
+   * The content, or null while there is none.
+   *
+   * **`transcripts.model` is deliberately not here.** It is still written on
+   * every row, because knowing which model produced a stored transcript is what
+   * makes a future migration or a quality regression traceable — but that is
+   * *our* operational detail, not part of the product. A caller has no decision
+   * to make differently on `gemini-3.6-flash` than on anything else, and putting
+   * the name in a response makes it a fact the UI can show, a string somebody
+   * eventually branches on, and a promise we would be changing every time we
+   * change providers. The app is concerned with the transcript.
+   */
   transcript: {
     language: string | null;
     text: string;
     segments: TranscriptSegment[];
     chapters: Chapter[];
-    model: string | null;
     createdAt: string;
   } | null;
 }
@@ -70,7 +81,6 @@ export function toTranscriptResponse(
             text: transcript.text,
             segments: transcript.segments,
             chapters: transcript.chapters ?? [],
-            model: transcript.model,
             createdAt: transcript.createdAt.toISOString(),
           }
         : null,

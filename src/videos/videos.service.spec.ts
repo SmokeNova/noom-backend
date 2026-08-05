@@ -14,6 +14,9 @@ function build() {
 
   const storage = {
     signGetUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}`)),
+    signDownloadUrl: vi.fn((key: string, filename: string) =>
+      Promise.resolve(`https://signed/${key}?as=${filename}`),
+    ),
     delete: vi.fn().mockResolvedValue(undefined),
     abortMultipart: vi.fn().mockResolvedValue(undefined),
   };
@@ -71,6 +74,31 @@ describe('VideosService.getOwned', () => {
       `videos/${TEST_VIDEO_ID}/source.mp4`,
       PLAYBACK_URL_TTL_RESTRICTED_SEC,
     );
+  });
+
+  /**
+   * The same grant over the same bytes as playback, so it follows the same
+   * rules — nothing to sign before the object exists, and a restricted video's
+   * URL still expires sooner.
+   */
+  it('signs a download under the recording’s own name', async () => {
+    const { service, storage } = build();
+
+    const url = await service.signDownload(videoRow({ title: 'Sprint demo' }));
+
+    expect(storage.signDownloadUrl).toHaveBeenCalledWith(
+      `videos/${TEST_VIDEO_ID}/source.mp4`,
+      'Sprint demo.mp4',
+      PLAYBACK_URL_TTL_SEC,
+    );
+    expect(url).toContain('as=Sprint demo.mp4');
+  });
+
+  it('refuses to sign a download for a video that was never assembled', async () => {
+    const { service, storage } = build();
+
+    await expect(service.signDownload(videoRow({ status: 'uploading' }))).resolves.toBeNull();
+    expect(storage.signDownloadUrl).not.toHaveBeenCalled();
   });
 
   it('404s for a video that is not this user’s', async () => {

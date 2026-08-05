@@ -60,6 +60,18 @@ describe('toTranscriptResponse', () => {
   });
 
   /**
+   * The column is written on every row and read by nobody outside this process.
+   * Which model produced a transcript is an operational detail — useful when a
+   * provider changes or a batch turns out badly, and none of the app's business.
+   */
+  it('does not tell the caller which model produced it', () => {
+    const response = toTranscriptResponse(videoRow({ transcriptStatus: 'ready' }), transcript, NOW);
+
+    expect(response.transcript).not.toHaveProperty('model');
+    expect(JSON.stringify(response)).not.toContain('gemini');
+  });
+
+  /**
    * A row that went stale never got far enough to write a code, so the response
    * supplies the one that describes what happened rather than a null the UI
    * would have to invent a sentence for.

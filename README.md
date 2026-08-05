@@ -275,6 +275,22 @@ gets forgotten.
 | `POST /watch/:slug/views`         | Opens a session. Answers `{ viewSessionId: null }` for the owner — their views never count |
 | `POST /views/:id/heartbeat`       | Every 15 s, and once more via `sendBeacon` on unload. Moves counters with `GREATEST` only  |
 | `GET /videos/:id/analytics`       | Owner only: plays, unique viewers, mean watch-through, named viewers, a retention curve    |
+| `GET /watch/:slug/download`       | A URL that saves rather than plays. 403 `download_not_allowed` unless the owner allowed it |
+
+**`/download` exists because `<a download>` is a lie cross-origin.** The watch page used to point
+its Download button at `playbackUrl` with a `download` attribute, and the attribute is ignored for
+a cross-origin href — so the browser followed the link and the viewer ended up on the Backblaze
+host with their video playing and a bucket URL in the address bar. Making it save requires
+`Content-Disposition: attachment` on the _response_, and the only way to get that onto an object
+we never serve is to sign it into the presigned URL (`response-content-disposition`, honoured by
+B2 — checked against the live bucket on 2026-08-05, returning the header verbatim on a ranged GET).
+
+The filename is built by `downloadFilename` rather than inline, because it ends up inside a signed
+header and the input is a title someone typed: a `"` would close the header's quoted string, a `/`
+or a leading `.` is a path, and a control character truncates the header. Non-ASCII titles survive
+intact — `signDownloadUrl` emits both RFC 6266 forms, an ASCII fallback and a percent-encoded
+`filename*`. The owner can always download their own recording; `allowDownload` is about who else
+may keep a copy, and a switch that locks out its own author would be a bug rather than a policy.
 
 Two asymmetries in there are deliberate. **An owner may delete a comment but not edit one** —
 deleting something from your own video is moderation, rewriting it under someone else's name and
@@ -329,7 +345,7 @@ not a dead end.
 | Route                           | Notes                                                                                |
 | ------------------------------- | ------------------------------------------------------------------------------------ |
 | `POST /videos/:id/transcript`   | Body is **raw audio bytes**, ≤ 4 MB. Answers **202** and generates in the background |
-| `GET /videos/:id/transcript`    | Owner's read — segments, chapters, language, model                                   |
+| `GET /videos/:id/transcript`    | Owner's read — segments, chapters, language                                          |
 | `DELETE /videos/:id/transcript` | Removes the transcript and resets the video's transcript state                       |
 | `POST /videos/:id/ai-metadata`  | Applies or dismisses the suggested title                                             |
 | `GET /watch/:slug/transcript`   | Viewer's read, behind `VideoAccessGuard` — the same guard as everything else         |
@@ -346,6 +362,12 @@ track discarded, re-encoded to 32 kbps mono 16 kHz Opus) and POSTs it; the servi
 writes `transcript_status = 'generating'`, returns 202 and calls Gemini on a detached promise. It
 cannot block: the web app's proxy gives up at 15 s and a transcription takes longer than that.
 The client polls `GET /videos/:id` — the status is on the video row.
+
+**Which model wrote a transcript is stored and never returned.** `transcripts.model` is written on
+every row — it is what makes a provider change or a bad batch traceable — but it is absent from
+`TranscriptResponse`. No caller has a decision that turns on it, and a name in a response is a name
+that gets rendered in a corner of the UI and eventually branched on. `transcript.response.spec.ts`
+asserts the string never leaves.
 
 **A crashed generation is derived at read time, not repaired by a job.** `transcript_started_at`
 plus a 10-minute ceiling means a `generating` row from a process that died reads as `failed`

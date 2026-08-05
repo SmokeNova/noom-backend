@@ -61,6 +61,20 @@ export class WatchController {
   }
 
   /**
+   * A presigned URL that arrives as a file, for a viewer the owner allowed to
+   * keep a copy.
+   *
+   * Behind the same guard as playback, and it hands back a URL rather than
+   * streaming bytes — the recording never passes through this process (§2.4.2),
+   * download included.
+   */
+  @Get('download')
+  @UseGuards(OptionalAuthGuard, VideoAccessGuard)
+  download(@VideoAccess() access: VideoAccessContext) {
+    return this.watch.download(access);
+  }
+
+  /**
    * The transcript and its chapters, for anyone the guard let in (§16
    * `GET /videos/:slug/transcript`).
    *

@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -66,6 +67,42 @@ export class WatchService {
         message: 'This recording has no playable file.',
       });
     }
+    return { url, expiresInSec: PLAYBACK_URL_TTL_SEC };
+  }
+
+  /**
+   * A URL that downloads the recording as a file (§10.3's `allowDownload`).
+   *
+   * A second route rather than the page reusing `playbackUrl`, because
+   * `<a download>` is ignored cross-origin: the browser followed the link and
+   * the viewer ended up on the storage host watching their video, with the
+   * bucket in the address bar. The disposition has to be signed into the
+   * response, which only this side can do.
+   *
+   * `allowDownload` is re-checked here even though `VideoAccessGuard` already
+   * ran, and that is not redundant — the guard answers "may this person see this
+   * video", which is a different question from "did the owner allow copies".
+   * The owner is exempt: it is their recording, and hiding it from them would
+   * mean a switch that locks its own author out.
+   */
+  async download(access: VideoAccessContext): Promise<{ url: string; expiresInSec: number }> {
+    const { video, role } = access;
+
+    if (!video.allowDownload && role !== 'owner') {
+      throw new ForbiddenException({
+        error: 'download_not_allowed',
+        message: 'The owner turned downloads off for this recording.',
+      });
+    }
+
+    const url = await this.videos.signDownload(video);
+    if (!url) {
+      throw new NotFoundException({
+        error: 'not_playable',
+        message: 'This recording has no downloadable file.',
+      });
+    }
+
     return { url, expiresInSec: PLAYBACK_URL_TTL_SEC };
   }
 

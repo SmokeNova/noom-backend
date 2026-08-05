@@ -94,6 +94,7 @@ describe('Noom API (e2e)', () => {
         ping: vi.fn().mockResolvedValue(undefined),
         head: vi.fn().mockResolvedValue(null),
         signGetUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}`)),
+        signDownloadUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}?dl=1`)),
       })
       .overrideProvider(AUTH_INSTANCE)
       .useValue({

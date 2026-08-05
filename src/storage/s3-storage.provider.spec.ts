@@ -19,7 +19,11 @@ vi.mock('@aws-sdk/s3-request-presigner', () => ({
       _client: unknown,
       command: {
         constructor: { name: string };
-        input: { PartNumber?: number; ContentLength?: number };
+        input: {
+          PartNumber?: number;
+          ContentLength?: number;
+          ResponseContentDisposition?: string;
+        };
       },
       options?: { signableHeaders?: Set<string> },
     ) =>
@@ -27,7 +31,8 @@ vi.mock('@aws-sdk/s3-request-presigner', () => ({
         `https://signed.test/${command.constructor.name}` +
           `?part=${command.input.PartNumber ?? 0}` +
           `&len=${command.input.ContentLength ?? ''}` +
-          `&signed=${[...(options?.signableHeaders ?? [])].join('+')}`,
+          `&signed=${[...(options?.signableHeaders ?? [])].join('+')}` +
+          `&cd=${command.input.ResponseContentDisposition ?? ''}`,
       ),
   ),
 }));
@@ -176,6 +181,43 @@ describe('S3StorageProvider', () => {
 
       expect(part.url).toContain('len=12345');
       expect(part.url).toContain('signed=content-length');
+    });
+  });
+
+  /**
+   * The header is the entire reason this method is separate from `signGetUrl`:
+   * `<a download>` does nothing cross-origin, so without a signed disposition a
+   * "Download" button navigates the viewer to the storage host instead.
+   */
+  describe('signDownloadUrl', () => {
+    it('signs an attachment disposition carrying the filename', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      const url = await provider.signDownloadUrl('videos/x/source.mp4', 'Sprint demo.mp4');
+
+      expect(url).toContain('GetObjectCommand');
+      expect(url).toContain('cd=attachment; filename="Sprint demo.mp4"');
+    });
+
+    /**
+     * RFC 6266: the quoted form is ASCII-only, so a non-ASCII name needs the
+     * extended parameter as well. Sending only the raw bytes gets the filename
+     * mojibaked or dropped depending on the browser.
+     */
+    it('adds a percent-encoded UTF-8 name beside the ASCII fallback', async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      const url = await provider.signDownloadUrl('videos/x/source.mp4', '会議.mp4');
+
+      expect(url).toContain(`filename*=UTF-8''${encodeURIComponent('会議.mp4')}`);
+      // Every non-ASCII codepoint replaced, so the fallback stays parseable.
+      expect(url).toContain('filename="__.mp4"');
+    });
+
+    /** `encodeURIComponent` leaves these alone; RFC 5987's `attr-char` does not allow them. */
+    it("encodes the !'()* that encodeURIComponent skips", async () => {
+      const { provider } = build(() => Promise.resolve({}));
+      const url = await provider.signDownloadUrl('videos/x/source.mp4', "it's (a) demo!.mp4");
+
+      expect(url).toContain("filename*=UTF-8''it%27s%20%28a%29%20demo%21.mp4");
     });
   });
 

@@ -164,6 +164,23 @@ export class S3StorageProvider implements StorageProvider {
     });
   }
 
+  async signDownloadUrl(
+    key: string,
+    filename: string,
+    ttlSec = PLAYBACK_URL_TTL_SEC,
+  ): Promise<string> {
+    return getSignedUrl(
+      this.client,
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        // S3's `response-content-disposition` override, which B2 implements.
+        ResponseContentDisposition: contentDisposition(filename),
+      }),
+      { expiresIn: ttlSec },
+    );
+  }
+
   /**
    * `HeadBucket`, not `HeadObject` — it is the one call that fails loudly when
    * the bucket is missing or the key is not authorised for it. Costs nothing
@@ -217,6 +234,31 @@ export class S3StorageProvider implements StorageProvider {
     this.logger.debug(`Bucket usage: ${objectCount} objects, ${totalBytes} bytes`);
     return { totalBytes, objectCount };
   }
+}
+
+/**
+ * `Content-Disposition` for a filename that may not be ASCII (RFC 6266 §4.1).
+ *
+ * Both forms, deliberately. `filename=` is a quoted ASCII fallback with every
+ * non-ASCII character replaced, because a browser that does not implement the
+ * extended form would otherwise be handed bytes it cannot parse; `filename*=`
+ * carries the real name percent-encoded, and every current browser prefers it.
+ *
+ * `encodeURIComponent` leaves `!'()*` alone and RFC 5987's `attr-char` does not
+ * include them, so they are encoded by hand afterwards. The caller has already
+ * removed quotes and control characters (`downloadFilename`).
+ */
+function contentDisposition(filename: string): string {
+  const ascii = [...filename]
+    .map((char) => ((char.codePointAt(0) ?? 0) > 0x7e ? '_' : char))
+    .join('');
+
+  const encoded = encodeURIComponent(filename).replace(
+    /['()!*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
 /**
