@@ -60,8 +60,8 @@
     "semantic_hash": "f5098581220a050ab92e3a0971800490"
   },
   "drizzle/meta/_journal.json": {
-    "mtime": 1785873438.6611638,
-    "ast_hash": "b0db4100d2838bbd7e75ab396682539d",
+    "mtime": 1785877874.934527,
+    "ast_hash": "93778503743f62ff12bff02cc56d39ab",
     "semantic_hash": ""
   },
   "eslint.config.mjs": {
@@ -250,9 +250,9 @@
     "semantic_hash": ""
   },
   "src/db/database.module.ts": {
-    "mtime": 1785662323.9169283,
-    "ast_hash": "260b1bfcc2c96a9ff2931ea2d74eb5bf",
-    "semantic_hash": "260b1bfcc2c96a9ff2931ea2d74eb5bf"
+    "mtime": 1785908372.5099382,
+    "ast_hash": "538bbb03751a42f1f80284799053edff",
+    "semantic_hash": ""
   },
   "src/db/schema/app-state.ts": {
     "mtime": 1785843320.0693748,
@@ -290,9 +290,9 @@
     "semantic_hash": "647603104e73f81e0b002c7acb5812cb"
   },
   "src/db/schema/transcripts.ts": {
-    "mtime": 1785662323.932383,
-    "ast_hash": "204d45df237dc3e26c3ddbbc874bf3aa",
-    "semantic_hash": "204d45df237dc3e26c3ddbbc874bf3aa"
+    "mtime": 1785908372.5313802,
+    "ast_hash": "8d419c08a0a338a1258760ae2018262c",
+    "semantic_hash": ""
   },
   "src/db/schema/user-profile.ts": {
     "mtime": 1785874772.0590053,
@@ -445,8 +445,8 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1785870742.7199247,
-    "ast_hash": "c8d369dd0f0dfce79abbe343245600f6",
+    "mtime": 1785908354.473222,
+    "ast_hash": "eae4ea5f3251bf5afada204871077f12",
     "semantic_hash": ""
   },
   "render.yaml": {
@@ -925,8 +925,8 @@
     "semantic_hash": ""
   },
   "src/transcripts/transcripts.service.ts": {
-    "mtime": 1785874106.712421,
-    "ast_hash": "1fb80f3e5df4b62243c29bf05d7d2c16",
+    "mtime": 1785877368.0991192,
+    "ast_hash": "ca41e65115c61175967ed6144f4944d1",
     "semantic_hash": ""
   },
   "src/videos/list-cursor.spec.ts": {
@@ -937,6 +937,16 @@
   "src/videos/list-cursor.ts": {
     "mtime": 1785872541.6069827,
     "ast_hash": "115a2585c83a75a7d1291107a3a9bb73",
+    "semantic_hash": ""
+  },
+  "drizzle/0006_transcript_generated_by_set_null.sql": {
+    "mtime": 1785877859.667329,
+    "ast_hash": "b06b8b3e14df8c3ecd58bb553c2763e1",
+    "semantic_hash": ""
+  },
+  "drizzle/meta/0006_snapshot.json": {
+    "mtime": 1785908354.5983598,
+    "ast_hash": "ef8e53c5e179e50e09fe49493ab2a412",
     "semantic_hash": ""
   }
 }
