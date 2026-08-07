@@ -11,7 +11,7 @@ import { and, eq, gt, isNull, lt, sql, sum } from 'drizzle-orm';
 import { QUOTAS } from '../common/constants/quotas';
 import type { Env } from '../config/env.schema';
 import { DRIZZLE, type Database } from '../db/database.module';
-import { APP_STATE_ID, appState, uploadReservations, videos } from '../db/schema';
+import { APP_STATE_ID, appState, uploadReservations, userProfile, videos } from '../db/schema';
 import {
   decideAdmission,
   isOverTripRatio,
@@ -207,6 +207,30 @@ export class StorageGovernorService {
   }
 
   /**
+   * Bytes that entered the bucket without going through `admit` → `commit`.
+   *
+   * There is exactly one caller — a profile picture — and it deliberately does
+   * not take a reservation. The admission gate exists to serialize decisions
+   * about *large, concurrent, client-declared* uploads; an avatar is 2 MiB at the
+   * absolute worst, one per account, replacing the object it succeeds. Routing it
+   * through `admit` would take the `FOR UPDATE` lock that every recording in the
+   * system queues behind, to reserve a rounding error.
+   *
+   * What it does not skip is the accounting: `bytes` is a `HeadObject` size like
+   * every other number this ledger holds, and `rebuildFromRows` sums the same
+   * column, so a reconcile agrees rather than reporting drift.
+   */
+  async recordAddition(bytes: number): Promise<void> {
+    if (bytes <= 0) return;
+    await this.db
+      .update(appState)
+      .set({ storageBytesUsed: sql`${appState.storageBytesUsed} + ${bytes}` })
+      .where(eq(appState.id, APP_STATE_ID));
+
+    await this.warnIfNearBudget();
+  }
+
+  /**
    * Bounds how many times a part URL may be re-minted (§2.6.4 step 3).
    *
    * Retries are legitimate — a part PUT can fail on a flaky connection and the
@@ -339,6 +363,15 @@ export class StorageGovernorService {
         .from(videos)
         .where(and(isNull(videos.deletedAt), eq(videos.status, 'ready')));
 
+      /**
+       * Avatars are objects in the same bucket, so they are rows in the same
+       * total. Leaving them out would make every reconcile report their combined
+       * size as drift between the ledger and the bucket — permanent, growing with
+       * the user count, and indistinguishable from the unaccounted bytes that
+       * drift is there to detect.
+       */
+      const [avatars] = await tx.select({ total: sum(userProfile.avatarBytes) }).from(userProfile);
+
       const [reserved] = await tx
         .select({ total: sum(uploadReservations.bytes) })
         .from(uploadReservations)
@@ -346,7 +379,7 @@ export class StorageGovernorService {
 
       // Postgres `SUM` on a bigint column comes back as a numeric string, and as
       // NULL rather than 0 when it summed no rows.
-      const usedBytes = Number(used?.total ?? 0);
+      const usedBytes = Number(used?.total ?? 0) + Number(avatars?.total ?? 0);
       const reservedBytes = Number(reserved?.total ?? 0);
 
       await tx

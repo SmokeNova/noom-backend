@@ -64,6 +64,13 @@
       "when": 1785945719678,
       "tag": "0008_drop_workspace_name",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1785956448404,
+      "tag": "0009_profile_avatars",
+      "breakpoints": true
     }
   ]
 }

@@ -19,7 +19,30 @@ export const userProfile = pgTable('user_profile', {
     .primaryKey()
     .references(() => user.id, { onDelete: 'cascade' }),
   displayName: varchar('display_name', { length: 80 }),
-  avatarUrl: text('avatar_url'),
+
+  /**
+   * The **object key** of this account's profile picture, not a URL.
+   *
+   * It was `avatar_url` and nothing ever wrote it. A stored URL would be either a
+   * presigned one — which expires, so the column would be wrong within hours — or
+   * a public one, which this bucket does not have and must not grow. The key is
+   * the durable fact; `GET /me` signs it on the way out, exactly as the library
+   * does for a video's thumbnail.
+   *
+   * Null means "no picture", and the app renders initials.
+   */
+  avatarKey: text('avatar_key'),
+  /**
+   * The verified size of the object `avatarKey` points at, from `HeadObject`.
+   *
+   * It exists so avatars are *in* the global byte ledger rather than beside it.
+   * Without it, `rebuildFromRows` — which sums video rows — would set the ledger
+   * to a number the bucket disagrees with by the size of every profile picture,
+   * and the reconcile job would report that as drift forever (§2.6.4 step 5).
+   * Small bytes, but silent drift in the one meter that stands between this
+   * project and a bill is not a thing to accept.
+   */
+  avatarBytes: integer('avatar_bytes').notNull().default(0),
 
   /**
    * What onboarding collects. These are preferences, not identity: nothing

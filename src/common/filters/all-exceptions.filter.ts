@@ -7,6 +7,7 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
+import * as Sentry from '@sentry/nestjs';
 import type { Request, Response } from 'express';
 
 export interface ErrorBody {
@@ -41,6 +42,27 @@ export class AllExceptionsFilter implements ExceptionFilter {
         `${req.method} ${req.url} -> ${body.statusCode}`,
         exception instanceof Error ? exception.stack : String(exception),
       );
+      /**
+       * **Reported here, and only here.** A global filter is the end of the
+       * line: Nest hands the exception to it and never re-throws, so nothing
+       * downstream — including `SentryGlobalFilter`, if it were also installed —
+       * ever sees it. Before this line the docblock above was aspirational and
+       * Sentry received nothing at all from a 500.
+       *
+       * Deliberately **not** `@SentryExceptionCaptured()`, which reports every
+       * exception this filter catches. Most of them are 400s and 404s doing
+       * exactly what they were written to do — a wrong password, a slug that is
+       * not there, a body that failed validation — and a monitor that pages on
+       * ordinary refusals is a monitor people learn to ignore. Anything at 500
+       * is by definition something no handler chose, which is the set worth
+       * waking up for.
+       *
+       * No DSN means the SDK no-ops, so this costs nothing in development or in
+       * the test suite.
+       */
+      Sentry.captureException(exception, {
+        tags: { requestId: typeof requestId === 'string' ? requestId : undefined },
+      });
     } else {
       this.logger.warn(`${req.method} ${req.url} -> ${body.statusCode} ${body.error}`);
     }

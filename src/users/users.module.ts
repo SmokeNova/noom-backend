@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AiModule } from '../ai/ai.module';
+import { GovernorModule } from '../governor/governor.module';
+import { StorageModule } from '../storage/storage.module';
 import { MeController } from './me.controller';
 import { UsersService } from './users.service';
 
@@ -13,9 +15,14 @@ import { UsersService } from './users.service';
  * capabilities endpoint of its own because the web app already fetches this on
  * every protected render, and one more field is free where one more request is
  * not (§2.3).
+ *
+ * `StorageModule` and `GovernorModule` arrived with profile pictures: `/me`
+ * signs the avatar key on the way out, and the avatar routes put the object's
+ * verified bytes into the same global ledger every recording is accounted for
+ * in.
  */
 @Module({
-  imports: [AiModule],
+  imports: [AiModule, StorageModule, GovernorModule],
   controllers: [MeController],
   providers: [UsersService],
   exports: [UsersService],

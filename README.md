@@ -7,7 +7,7 @@ The frontend lives in a separate repository (`noom-frontend`, Next.js 16). The f
 architecture spec is `IMPLEMENTATION_PLAN.md`, one directory up — section numbers referenced
 throughout this repo (`§2.6.4`, `§14.1`, …) point there.
 
-**Status: Phases 0–7 complete.** Config, database schema, auth, object storage, rate limiting and
+**Status: Phases 0–8 complete.** Config, database schema, auth, object storage, rate limiting and
 the cross-cutting layer are in place and tested; sign-up creates a `user_profile` row and `GET /me`
 answers with the user, their onboarding state and their quota usage; **recordings upload** — draft
 creation, multipart upload straight from the browser to B2, `HeadObject` verification, the owner's
@@ -18,7 +18,9 @@ links, password protection, timestamped threads with reactions, and owner analyt
 library is now **organised and searchable** — a folder tree, server-side sort, keyset pagination
 and full-text search — with **[AI transcripts](#transcripts-chapters-and-summaries)**: one
 Gemini call turns a recording's audio into a transcript, chapters, a summary and a suggested
-title. Only Phase 8 (hardening) is left — see [Roadmap](#roadmap).
+title. The hardening pass added **[profile pictures](#profile-pictures)** and the display-name
+route behind the web app's Account card, and fixed a Sentry integration that had never reported
+anything — see [Roadmap](#roadmap).
 
 > **The AI provider is Gemini, called from this server — not Puter.js in the browser.**
 > `IMPLEMENTATION_PLAN.md` §12 specified Puter.js, which was reversed on 2026-08-05; the plan's
@@ -120,12 +122,26 @@ swallows instead, and the read path recreates a missing row (`users/user-profile
 Rethrowing would be the worse outcome: sign-up would return an error for an address that is now
 taken, so trying again fails as a duplicate and the user is stuck.
 
-**Two routes exist on top of auth**, and the web app leans on both:
+**Everything about the signed-in user is under `/me`**, and the web app leans on all of it:
 
-| Route                 | Does                                                                                                                                                                                          |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /me`             | The signed-in user, their profile, `onboarding.completed`, quota usage, and `uploadsEnabled`. One round trip, because the Next.js layouts call it on every server render of a protected route |
-| `POST /me/onboarding` | Stores what the three onboarding steps collected and stamps `onboarding_completed_at`. Answers with the same body as `GET /me`                                                                |
+| Route                        | Does                                                                                                                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /me`                    | The signed-in user, their profile, `onboarding.completed`, quota usage, and `uploadsEnabled`. One round trip, because the Next.js layouts call it on every server render of a protected route |
+| `POST /me/onboarding`        | Stores what the three onboarding steps collected and stamps `onboarding_completed_at`. Answers with the same body as `GET /me`                                                                |
+| `PATCH /me/preferences`      | The Settings toggles — `transcriptsEnabled`, `defaultVisibility`. Only the fields that were sent are written                                                                                  |
+| `PATCH /me/profile`          | The display name. **No `email`** — the schema is `.strict()`, so sending one is a 400 rather than a silent no-op                                                                              |
+| `POST /me/avatar/upload-url` | A presigned PUT for a profile picture, and nothing else. See [Profile pictures](#profile-pictures)                                                                                            |
+| `PUT /me/avatar`             | Adopts an uploaded object after `HeadObject`, and deletes the one it replaces                                                                                                                 |
+| `DELETE /me/avatar`          | Back to initials                                                                                                                                                                              |
+
+Every write answers with the same body as `GET /me`, so the Settings page re-renders from the
+server's view of the row rather than from what it just sent — the difference between a toggle that
+is on and one that looks on.
+
+**There is no route that changes an email address, and that is a decision rather than a gap.**
+Changing one is a verification flow, and with no domain there is nothing to send the message that
+proves the new address belongs to whoever typed it (§7.2.1). Accepting the change without it would
+let anyone rewrite their account to somebody else's address, which is worse than not offering it.
 
 `onboarding.completed` is the field that stops a returning user being asked the same three
 questions after every sign-in. It is a **timestamp** in the database rather than a boolean —
@@ -301,6 +317,71 @@ often somebody hit reload.
 **No raw IP is ever stored.** View rows carry `sha256(ip + salt + today)`, which is enough to spot
 one address opening fifty sessions and useless the day after.
 
+### Profile pictures
+
+> **`npm run db:migrate` first.** Migration `0009` is what renames `avatar_url` to `avatar_key` and
+> adds `avatar_bytes`. Skip it and the symptom is not a missing feature — it is `GET /me` answering
+> **500 for everyone**, because the select names a column that is not there, and `/me` is what every
+> protected layout in the web app awaits. A green build and a green test suite say nothing about
+> whether the database has the columns; this cost a debugging session on 2026-08-06.
+
+One per account, replaced rather than accumulated, and the flow is the recording pipeline in
+miniature: the API is asked _may I, and where_, answers with a presigned PUT, and the browser writes
+straight to the bucket. Bytes never touch this process.
+
+```
+POST /me/avatar/upload-url   { contentType, sizeBytes }
+                             → allow-list on the type, ≤ 2 MiB on the size
+                             → a PUT signed to that EXACT Content-Length
+                             → { key, url, expiresInSec, maxBytes }   nothing written
+
+     ── browser PUTs the image straight at B2 ──
+
+PUT /me/avatar               { key }
+                             → isAvatarKeyFor(user, key)
+                             → HeadObject, and the ledger takes THAT size
+                             → row points at the new key, old object deleted
+```
+
+Four things are load-bearing:
+
+- **`isAvatarKeyFor` is a security check, not tidiness.** The commit call takes a key back from the
+  client, so without it a caller could name _any_ object in the bucket — somebody else's recording —
+  and `GET /me` would hand them a presigned GET on it. The owner segment is compared as a string
+  rather than interpolated into a regular expression, so a user id full of metacharacters matches
+  itself and nothing else.
+- **Keys are versioned, not fixed.** `avatars/<userId>.jpg` overwritten in place is tidier and
+  wrong: the URL the browser holds is a presigned GET on that key, so every cache in between goes on
+  serving yesterday's picture. A fresh uuid per upload makes a replacement a new URL, and the old
+  object is deleted explicitly — which is what keeps "one per user" true of the bucket and not just
+  of the row.
+- **The row is repointed _before_ the old object is deleted.** A crash in between leaves an orphan
+  the sweeper collects; the other order leaves an account whose avatar key names an object that is
+  already gone. One costs 60 KB until a job runs, the other is a broken picture on every page.
+- **Avatars are in the byte ledger, not beside it.** `user_profile.avatar_bytes` holds the
+  `HeadObject` size and `rebuildFromRows` sums it alongside the video rows. Without that, every
+  reconcile would report their combined total as drift between the ledger and the bucket —
+  permanent, growing with the user count, and indistinguishable from the unaccounted bytes drift
+  exists to detect (§2.6.4 step 5).
+
+The column is **`avatar_key`**, not the `avatar_url` it replaced. A stored URL is either presigned —
+and therefore wrong within hours — or public, which this bucket is not and must not become. The key
+is the durable fact; `GET /me` signs it on the way out, exactly as the library does for a video's
+thumbnail, and a signature that cannot be produced degrades to `null` rather than failing the
+session check the whole app hangs off.
+
+**Nothing here decodes an image**, which is why the size cap can be enforced without one. The
+browser re-encodes to a 512 px square JPEG before uploading (~60 KB), and the constraints this side
+are the ones a server can hold: an allow-list on `Content-Type`, a signed `Content-Length`, and a
+`HeadObject` that the ledger — never the client's claim — is written from. The "at least 240 × 240"
+rule is the web app's, checked at the file picker, because dimensions need a decoder and a decoder
+in a 512 MB process is exactly what point 2 of the architecture exists to prevent.
+
+An upload that is never committed leaves an object nothing references — invisible to every query
+here, and billed. `storage-sweeper.job.ts` grew the one sweep that starts from the **bucket** rather
+than the database for it, over the `avatars/` prefix, touching nothing younger than a day so a live
+upload can never be caught by it.
+
 ### Folders and the library query
 
 | Route                 | Notes                                                                                 |
@@ -442,7 +523,7 @@ src/
 │  ├─ schema/              Drizzle tables, one file per domain
 │  └─ database.module.ts   Pool + Drizzle client providers
 ├─ auth/                   Better Auth instance, Argon2id hasher, controller, guards
-├─ users/                  GET /me, onboarding completion, the user_profile row
+├─ users/                  GET /me, onboarding, preferences, display name, profile pictures
 ├─ storage/                StorageProvider port + S3/B2 adapter + key builders
 ├─ governor/               The global byte ledger, admission gate and kill switch (§2.6.4)
 ├─ videos/                 Draft creation, the owner's library, keyset cursor, PATCH, soft delete
@@ -460,8 +541,9 @@ src/
 └─ health/                 GET /health (real probes) + GET /health/live (no dependencies)
 ```
 
-Every feature module the plan calls for now exists; Phase 8 hardens what is here rather than adding
-to it.
+Every feature module the plan calls for exists, and Phase 8 hardened what was here rather than
+adding to it — the two routes it did add (`PATCH /me/profile`, the avatar trio) live in modules
+that were already there.
 
 ### Codebase map
 
@@ -1037,4 +1119,18 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
       suggested title), asynchronous server-side generation, transcript search, and two independent
       flags — the deployment's key and the user's preference. **Not Puter.js**; see the deviations
       table.
-- [ ] **Phase 8 — Hardening.** In-process scheduled jobs, CSP, error states, accessibility, docs.
+- [x] **Phase 8 — Hardening.** Most of this phase's API half had already landed early, because the
+      controls it lists are not the kind that retrofit: rate limiting arrived in Phase 0, helmet and
+      the proxy guard with it, the scheduled jobs became in-process the day this moved off
+      serverless, and the storage governor was built in Phase 2 on §20's own instruction. What was
+      actually left, and is now done: - **Sentry reports something.** `AllExceptionsFilter` is a global filter, which is the end of
+      the line — Nest hands it the exception and never re-throws, so nothing downstream ever saw
+      one and Sentry received nothing at all from a 500. It captures now, **5xx only**, and
+      deliberately not via `@SentryExceptionCaptured()`: most of what this filter catches is a 404
+      or a 400 doing its job, and a monitor that pages on ordinary refusals is one people learn to
+      ignore. `SentryModule.forRoot()` gives the SDK Nest's request lifecycle so a report carries
+      the route and the span rather than a bare stack. - **Profile pictures and the display-name route**, behind the web app's Account card. - **Docs**, which is this file.
+
+      The interesting CSP is the web app's, and it is: `noom-frontend` mints a per-request nonce
+              and sends `strict-dynamic`. Nothing renders HTML here (§ architecture point 1), so
+              `contentSecurityPolicy: false` in `bootstrap.ts` stays exactly as it is.

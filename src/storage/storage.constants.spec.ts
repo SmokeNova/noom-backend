@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { QUOTAS } from '../common/constants/quotas';
 import {
+  avatarExtensionFor,
+  isAvatarKeyFor,
   MAX_PARTS,
   PART_SIZE,
   partCountFor,
@@ -110,7 +112,7 @@ describe('storageKeys', () => {
     expect(storageKeys.video(videoId, 'mp4')).toBe(`videos/${videoId}/source.mp4`);
     expect(storageKeys.video(videoId, 'webm')).toBe(`videos/${videoId}/source.webm`);
     expect(storageKeys.thumbnail(videoId)).toBe(`thumbs/${videoId}.jpg`);
-    expect(storageKeys.avatar('user_123')).toBe('avatars/user_123.jpg');
+    expect(storageKeys.avatar('user_123', videoId, 'jpg')).toBe(`avatars/user_123/${videoId}.jpg`);
   });
 
   it('never produces a key that escapes its prefix', () => {
@@ -119,10 +121,68 @@ describe('storageKeys', () => {
     for (const key of [
       storageKeys.video(videoId, 'mp4'),
       storageKeys.thumbnail(videoId),
-      storageKeys.avatar(videoId),
+      storageKeys.avatar('user_123', videoId, 'png'),
     ]) {
       expect(key).not.toContain('..');
       expect(key.startsWith('/')).toBe(false);
     }
+  });
+});
+
+describe('avatarExtensionFor', () => {
+  it('maps the allowed image types and refuses everything else', () => {
+    expect(avatarExtensionFor('image/jpeg')).toBe('jpg');
+    expect(avatarExtensionFor('image/png')).toBe('png');
+    expect(avatarExtensionFor('image/webp')).toBe('webp');
+    expect(avatarExtensionFor('image/svg+xml')).toBeNull();
+    expect(avatarExtensionFor('text/html')).toBeNull();
+    expect(avatarExtensionFor('image/gif')).toBeNull();
+  });
+});
+
+/**
+ * The check that stands between "the client tells us which object is its
+ * avatar" and "the client can name any object in the bucket and be handed a
+ * presigned GET on it". Every case below is a way that could have gone wrong.
+ */
+describe('isAvatarKeyFor', () => {
+  const uuid = '7a3f2c8e-0000-4000-8000-000000000001';
+
+  it('accepts a key this user’s own upload could have produced', () => {
+    for (const ext of ['jpg', 'png', 'webp']) {
+      expect(isAvatarKeyFor('user_1', `avatars/user_1/${uuid}.${ext}`)).toBe(true);
+    }
+  });
+
+  it('refuses another account’s avatar', () => {
+    expect(isAvatarKeyFor('user_1', `avatars/user_2/${uuid}.jpg`)).toBe(false);
+  });
+
+  it('refuses anything outside the avatar prefix', () => {
+    expect(isAvatarKeyFor('user_1', `videos/${uuid}/source.mp4`)).toBe(false);
+    expect(isAvatarKeyFor('user_1', `thumbs/${uuid}.jpg`)).toBe(false);
+  });
+
+  it('refuses traversal, extra segments and a bare prefix', () => {
+    expect(isAvatarKeyFor('user_1', `avatars/user_1/../user_2/${uuid}.jpg`)).toBe(false);
+    expect(isAvatarKeyFor('user_1', `avatars/user_1/${uuid}.jpg/x`)).toBe(false);
+    expect(isAvatarKeyFor('user_1', 'avatars/user_1/')).toBe(false);
+    expect(isAvatarKeyFor('user_1', '')).toBe(false);
+  });
+
+  it('refuses an object name that is not a uuid with an allowed extension', () => {
+    expect(isAvatarKeyFor('user_1', 'avatars/user_1/anything.jpg')).toBe(false);
+    expect(isAvatarKeyFor('user_1', `avatars/user_1/${uuid}.svg`)).toBe(false);
+    expect(isAvatarKeyFor('user_1', `avatars/user_1/${uuid}.html`)).toBe(false);
+  });
+
+  /**
+   * The owner segment is compared as a string, never interpolated into the
+   * pattern — so a user id full of regex metacharacters matches itself and
+   * nothing else.
+   */
+  it('does not let a user id widen the pattern', () => {
+    expect(isAvatarKeyFor('.*', `avatars/user_1/${uuid}.jpg`)).toBe(false);
+    expect(isAvatarKeyFor('.*', `avatars/.*/${uuid}.jpg`)).toBe(true);
   });
 });

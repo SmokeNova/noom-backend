@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { and, eq, isNotNull, lt, ne, sql } from 'drizzle-orm';
 import { DRIZZLE, type Database } from '../db/database.module';
-import { videos } from '../db/schema';
+import { userProfile, videos } from '../db/schema';
 import { StorageGovernorService } from '../governor/storage-governor.service';
 import { STORAGE_PROVIDER } from '../storage/storage.constants';
 import type { StorageProvider } from '../storage/storage.port';
@@ -12,6 +12,15 @@ const PURGE_AFTER_DAYS = 7;
 
 /** Anything still mid-upload after this is abandoned, not slow (§8.2). */
 const ABANDONED_UPLOAD_HOURS = 24;
+
+/**
+ * An avatar object no row claims after this long was never committed. Far longer
+ * than `AVATAR.putUrlTtlSec`, so a live upload can never be caught by it.
+ */
+const ORPHANED_AVATAR_HOURS = 24;
+
+/** Everything `storageKeys.avatar` writes lives under here. */
+const AVATAR_PREFIX = 'avatars/';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -47,8 +56,10 @@ export class StorageSweeperJob {
       const released = await this.releaseExpiredReservations();
       const aborted = await this.abortAbandonedUploads();
       const purged = await this.purgeDeletedObjects();
+      const avatars = await this.purgeOrphanedAvatars();
       this.logger.log(
-        `Storage sweep done — ${released} reservation(s) released, ${aborted} upload(s) aborted, ${purged} object(s) purged`,
+        `Storage sweep done — ${released} reservation(s) released, ${aborted} upload(s) aborted, ` +
+          `${purged} object(s) purged, ${avatars} orphaned avatar(s) removed`,
       );
     } catch (error) {
       // A throw here would take down the scheduler's next run with it.
@@ -171,6 +182,65 @@ export class StorageSweeperJob {
     }
 
     return purged;
+  }
+
+  /**
+   * Avatar objects no `user_profile` row claims.
+   *
+   * The avatar flow mints a presigned PUT and adopts the object only once
+   * `HeadObject` has seen it, which is the right ordering — an account must never
+   * point at a picture that did not arrive — and it leaves exactly one loose end:
+   * a client that uploads and then closes the tab. That object is invisible to
+   * every query in this codebase, because nothing references it, and it is
+   * billed.
+   *
+   * So this is the only sweep that starts from the **bucket** rather than from
+   * the database, which is also why the age check matters: a listing taken while
+   * somebody is mid-upload would otherwise delete the object out from under the
+   * commit call that is about to adopt it. A day is far longer than the five
+   * minutes a PUT URL is valid for.
+   *
+   * The prefix keeps this cheap — one Class C transaction per 1000 objects, over
+   * a set bounded by the number of accounts.
+   */
+  private async purgeOrphanedAvatars(): Promise<number> {
+    const cutoff = new Date(Date.now() - ORPHANED_AVATAR_HOURS * 60 * 60 * 1000);
+
+    const objects = await this.storage.list(AVATAR_PREFIX);
+    if (objects.length === 0) return 0;
+
+    const claimed = new Set(
+      (
+        await this.db
+          .select({ key: userProfile.avatarKey })
+          .from(userProfile)
+          .where(isNotNull(userProfile.avatarKey))
+      ).map((row) => row.key),
+    );
+
+    let removed = 0;
+    for (const object of objects) {
+      if (claimed.has(object.key)) continue;
+      // No `LastModified` means the provider did not say; treat that as "too
+      // recent to judge" rather than deleting something we cannot date.
+      if (!object.lastModified || object.lastModified >= cutoff) continue;
+
+      try {
+        await this.storage.delete(object.key);
+      } catch (error) {
+        this.logger.warn(`Orphaned avatar delete failed for ${object.key}: ${String(error)}`);
+        continue;
+      }
+      removed += 1;
+    }
+
+    /**
+     * No ledger credit here, deliberately. An orphan was never committed, so
+     * `recordAddition` was never called for it and its bytes were never in
+     * `storageBytesUsed` — they were only ever in the bucket, which is exactly
+     * the gap the reconcile reports as drift and this job closes.
+     */
+    return removed;
   }
 }
 

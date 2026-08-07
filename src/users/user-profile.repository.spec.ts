@@ -6,7 +6,8 @@ const profile = (overrides: Partial<UserProfileRow> = {}): UserProfileRow =>
   ({
     userId: 'user_1',
     displayName: 'Maya Kern',
-    avatarUrl: null,
+    avatarKey: null,
+    avatarBytes: 0,
     role: null,
     transcriptCount: 0,
     defaultVisibility: 'private',
