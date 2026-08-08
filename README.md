@@ -387,6 +387,7 @@ upload can never be caught by it.
 | Route                 | Notes                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------- |
 | `GET /folders`        | The caller's whole tree, nested, each node carrying its own `videoCount`              |
+| `POST /videos`        | Takes an optional `folderId`, so a recording is created already filed — see below     |
 | `POST /folders`       | 409 `folder_limit` past 20, 409 `folder_depth` past 3 levels, 409 `folder_name_taken` |
 | `PATCH /folders/:id`  | Rename and/or move. 409 `folder_cycle` if the new parent is inside the subtree        |
 | `DELETE /folders/:id` | `?strategy=move-to-root` (default) or `?strategy=delete-contents`                     |
@@ -407,6 +408,15 @@ IS NULL`. A plain unique constraint over `(owner_id, parent_id, name)` does not 
   failed statement as `DrizzleQueryError` with the driver's error — the one carrying `code:
 '23505'` — as its `cause`. Checking only the top-level object finds nothing and turns every
   duplicate name into a 500, which is what happened the first time this ran against a real database.
+
+**`POST /videos` takes a `folderId` too**, so the web app's save screen can file a recording as it
+creates it rather than saving and then `PATCH`ing. Same optional uuid, same `null`-means-top-level,
+and — the part that matters — the same `assertOwnedFolder` check the `PATCH` uses. Without the
+`ownerId` in that predicate this route would file the caller's recording into somebody else's
+folder and confirm the id was real by answering 201, which is the IDOR §13.1 warns about arriving
+on a second route. The check runs **before** the transaction: a destination the caller does not own
+costs one indexed lookup, and taking `SELECT … FOR UPDATE` on the profile row first would hold a
+write lock for the length of it to refuse a request that was never going to succeed.
 
 `DELETE` with `delete-contents` soft-deletes the videos **through `VideosService`**, never with a
 direct `UPDATE`. The quota slot and the global byte ledger are settled there, and a delete that
@@ -1132,5 +1142,5 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
       the route and the span rather than a bare stack. - **Profile pictures and the display-name route**, behind the web app's Account card. - **Docs**, which is this file.
 
       The interesting CSP is the web app's, and it is: `noom-frontend` mints a per-request nonce
-              and sends `strict-dynamic`. Nothing renders HTML here (§ architecture point 1), so
-              `contentSecurityPolicy: false` in `bootstrap.ts` stays exactly as it is.
+                      and sends `strict-dynamic`. Nothing renders HTML here (§ architecture point 1), so
+                      `contentSecurityPolicy: false` in `bootstrap.ts` stays exactly as it is.
