@@ -15,7 +15,30 @@ export interface ErrorBody {
   /** Stable machine-readable code the frontend can branch on. */
   error: string;
   message: string;
+  /**
+   * Field-level detail, present only on a validation failure.
+   *
+   * `path` is dotted (`folderId`, `parts[0].etag`) and empty-string means the
+   * body itself — which is where an unrecognised key lands, since it belongs to
+   * no field. Never the *value* that was rejected: `code` and `message` come
+   * from our own schemas, and echoing input back is how a validation error on a
+   * password field ends up in a log.
+   */
+  details?: { path: string; code: string; message: string }[];
   requestId?: string;
+}
+
+/**
+ * How many issues go in the `message`. The full set is always in `details`; this
+ * is the sentence a human reads first, and past three it stops being one.
+ */
+const MESSAGE_ISSUE_LIMIT = 3;
+
+/** A zod issue, as far as this file needs to care. */
+interface ZodIssueLike {
+  path?: unknown[];
+  code?: string;
+  message?: string;
 }
 
 /**
@@ -86,8 +109,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return { statusCode, error: slugify(exception.name), message: response };
     }
 
-    const payload = response as Partial<ErrorBody> & { message?: string | string[] };
-    return {
+    const payload = response as Partial<ErrorBody> & {
+      message?: string | string[];
+      /** `ZodValidationException` puts the issue list here. */
+      errors?: unknown;
+    };
+
+    const body: ErrorBody = {
       statusCode,
       /**
        * Only honour an explicitly thrown code. Nest's built-in exceptions put
@@ -100,7 +128,64 @@ export class AllExceptionsFilter implements ExceptionFilter {
         ? payload.message.join('; ')
         : (payload.message ?? exception.message),
     };
+
+    /**
+     * Say which field, and why.
+     *
+     * `nestjs-zod` throws a `ZodValidationException` whose response is
+     * `{ message: 'Validation failed', errors: ZodIssue[] }`, and this filter
+     * used to keep the first half and drop the second — so every rejected body
+     * in the whole API came back as the same four words with nothing to act on.
+     * It cost a real afternoon: a `folderId` the deployed schema did not yet
+     * know about was refused as an unrecognised key, and the response said only
+     * "Validation failed", which is indistinguishable from a bad uuid, a missing
+     * title or a duration over the cap.
+     *
+     * Only for 4xx. A `ZodSerializationException` is a 500 — our *response*
+     * failed our own schema — and the shape of an internal DTO is not something
+     * a client is owed (§15.1).
+     */
+    const issues = statusCode < 500 ? toZodIssues(payload.errors) : null;
+    if (issues?.length) {
+      body.details = issues.map((issue) => ({
+        path: pathOf(issue.path),
+        code: typeof issue.code === 'string' ? issue.code : 'invalid',
+        message: typeof issue.message === 'string' ? issue.message : 'Invalid value',
+      }));
+      body.message = summarise(body.details);
+    }
+
+    return body;
   }
+}
+
+function toZodIssues(errors: unknown): ZodIssueLike[] | null {
+  if (!Array.isArray(errors)) return null;
+  return errors.filter(
+    (issue): issue is ZodIssueLike => typeof issue === 'object' && issue !== null,
+  );
+}
+
+/** `['parts', 0, 'etag']` -> `parts[0].etag`; `[]` -> `''`, meaning the body. */
+function pathOf(path: unknown[] | undefined): string {
+  if (!Array.isArray(path)) return '';
+  return path.reduce<string>((acc, segment) => {
+    if (typeof segment === 'number') return `${acc}[${segment}]`;
+    return acc ? `${acc}.${String(segment)}` : String(segment);
+  }, '');
+}
+
+/**
+ * One sentence naming the fields that failed. `details` still carries all of
+ * them — this is only what shows up in a toast and in the log line.
+ */
+function summarise(details: { path: string; message: string }[]): string {
+  const shown = details
+    .slice(0, MESSAGE_ISSUE_LIMIT)
+    .map((d) => (d.path ? `${d.path}: ${d.message}` : d.message))
+    .join('; ');
+  const rest = details.length - MESSAGE_ISSUE_LIMIT;
+  return rest > 0 ? `${shown} (and ${rest} more)` : shown;
 }
 
 function isMachineCode(value: string | undefined): value is string {

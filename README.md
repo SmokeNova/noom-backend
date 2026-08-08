@@ -226,6 +226,41 @@ To watch it refuse an upload, set `GLOBAL_STORAGE_BUDGET_BYTES` to a few MB and 
 answers 507 and nothing is uploaded. `POST /system/storage/uploads {"enabled": false}` does the
 same thing by hand for whoever is listed in `ADMIN_USER_IDS`.
 
+### Errors say which field, and why
+
+`AllExceptionsFilter` maps everything to `{ statusCode, error, message, requestId }`, and adds
+`details` when — and only when — a **4xx** carried a zod issue list:
+
+```jsonc
+{
+  "statusCode": 400,
+  "error": "zod_validation",
+  "message": "title: Too small: expected string to have >=1 characters; Unrecognized key: \"nope\"",
+  "details": [
+    { "path": "title", "code": "too_small", "message": "Too small: expected …" },
+    { "path": "", "code": "unrecognized_keys", "message": "Unrecognized key: \"nope\"" },
+  ],
+}
+```
+
+`nestjs-zod` throws a `ZodValidationException` whose response is `{ message: 'Validation failed',
+errors: ZodIssue[] }`, and this filter used to keep the first half and drop the second — so every
+rejected body in the whole API came back as the same four words. That cost a real afternoon: a
+`folderId` the deployed schema did not yet know about was refused as an unrecognised key, and the
+response was indistinguishable from a bad uuid, a missing title, or a duration over the cap.
+
+Three rules the shape follows:
+
+- **`path` is dotted, and empty means the body.** `parts[0].etag` addresses a field the way a caller
+  would write it; an unrecognised key belongs to no field, so it lands on `''`.
+- **Never the rejected value.** `code` and `message` come from our own schemas. Echoing input back
+  is how a validation error on a password field ends up in a log.
+- **4xx only.** A `ZodSerializationException` is a 500 — _our_ response failed _our_ own schema —
+  and the shape of an internal DTO is not something a caller is owed (§15.1).
+
+`message` names the first three issues and counts the rest; `details` always has all of them, so a
+form can put each one against its own field. The web app surfaces it as `ApiError.details`.
+
 ### `VideoAccessGuard` — the one place access is decided
 
 §9.4 calls this the single most security-sensitive piece of code in the project, and the shape of
@@ -1142,5 +1177,5 @@ Phases from `IMPLEMENTATION_PLAN.md` §20. Each ends with something demonstrable
       the route and the span rather than a bare stack. - **Profile pictures and the display-name route**, behind the web app's Account card. - **Docs**, which is this file.
 
       The interesting CSP is the web app's, and it is: `noom-frontend` mints a per-request nonce
-                      and sends `strict-dynamic`. Nothing renders HTML here (§ architecture point 1), so
-                      `contentSecurityPolicy: false` in `bootstrap.ts` stays exactly as it is.
+                          and sends `strict-dynamic`. Nothing renders HTML here (§ architecture point 1), so
+                          `contentSecurityPolicy: false` in `bootstrap.ts` stays exactly as it is.
