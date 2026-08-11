@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeDatabase, queryResult } from '../../test/fake-db';
+import { fakeDatabase, payloadOf, queryResult } from '../../test/fake-db';
 import { profileRow, TEST_USER, TEST_VIDEO_ID, videoRow } from '../../test/fixtures';
 import { QUOTAS } from '../common/constants/quotas';
 import {
@@ -168,6 +168,7 @@ describe('VideosService.list', () => {
 });
 
 describe('VideosService.createDraft', () => {
+  const FOLDER_ID = '7a3f2c8e-0000-4000-8000-0000000000f1';
   const input = {
     title: 'A take',
     durationMs: 300_000,
@@ -216,6 +217,41 @@ describe('VideosService.createDraft', () => {
     await expect(
       service.createDraft(TEST_USER, { ...input, mimeType: 'video/quicktime' }),
     ).rejects.toMatchObject({ status: 415, response: { error: 'unsupported_container' } });
+  });
+
+  /**
+   * The save screen files a recording as it creates it, so a folder id arrives
+   * on this route now as well as on `PATCH`. It goes onto the row.
+   */
+  it('files the draft into the folder the save screen chose', async () => {
+    const { service, db } = build();
+    // The ownership check, then the profile row the transaction locks.
+    db.select
+      .mockReturnValueOnce(queryResult([{ id: FOLDER_ID }]))
+      .mockReturnValueOnce(queryResult([profileRow({ videoCount: 0 })]));
+    const builder = queryResult([videoRow({ status: 'draft' })]);
+    db.insert.mockReturnValueOnce(builder);
+
+    await service.createDraft(TEST_USER, { ...input, folderId: FOLDER_ID });
+
+    expect(payloadOf(builder, 'values')).toMatchObject({ folderId: FOLDER_ID });
+  });
+
+  /**
+   * The IDOR §13.1 warns about, on the create route this time: without the
+   * `ownerId` in the predicate this would file the caller's recording into
+   * somebody else's folder and confirm the id was real by answering 201.
+   */
+  it('refuses a folder that is not the caller’s, before taking any lock', async () => {
+    const { service, db } = build();
+    db.select.mockReturnValueOnce(queryResult([]));
+
+    await expect(
+      service.createDraft(TEST_USER, { ...input, folderId: FOLDER_ID }),
+    ).rejects.toMatchObject({ status: 404, response: { error: 'folder_not_found' } });
+
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
   });
 });
 

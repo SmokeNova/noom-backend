@@ -75,6 +75,18 @@ export class VideosService {
       });
     }
 
+    /**
+     * Before the transaction, not inside it.
+     *
+     * A destination the caller does not own is a 404 that costs one indexed
+     * lookup; taking `SELECT ... FOR UPDATE` on the profile row first would hold
+     * a write lock for the length of that check on every create, to refuse a
+     * request that was never going to succeed. Nothing between here and the
+     * insert can invalidate the answer either — a folder cannot change owner,
+     * and one deleted in the gap fails on the foreign key.
+     */
+    await this.assertOwnedFolder(user, input.folderId ?? null);
+
     const id = generateVideoId();
 
     return this.db.transaction(async (tx) => {
@@ -128,6 +140,7 @@ export class VideosService {
           height: input.height ?? null,
           recordingMode: input.recordingMode ?? null,
           hasAudio: input.hasAudio,
+          folderId: input.folderId ?? null,
         })
         .returning();
 

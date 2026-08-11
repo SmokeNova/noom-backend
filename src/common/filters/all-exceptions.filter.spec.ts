@@ -103,6 +103,123 @@ describe('AllExceptionsFilter', () => {
     expect(body().message).toBe('title is required; sizeBytes must be a number');
   });
 
+  /**
+   * The whole point of this block: "Validation failed" on its own is
+   * indistinguishable from a bad uuid, a missing title and a duration over the
+   * cap, and that is what every rejected body in the API used to say.
+   */
+  describe('zod validation detail', () => {
+    /** What `nestjs-zod`'s `ZodValidationException` actually throws. */
+    function zodException(issues: unknown[]) {
+      const exception = new BadRequestException({
+        statusCode: 400,
+        message: 'Validation failed',
+        errors: issues,
+      });
+      Object.defineProperty(exception, 'name', { value: 'ZodValidationException' });
+      return exception;
+    }
+
+    it('names the field and the reason instead of "Validation failed"', () => {
+      const { host, body } = hostFor();
+      filter.catch(
+        zodException([
+          {
+            code: 'too_big',
+            path: ['title'],
+            message: 'Too big: expected string to have <=200 characters',
+          },
+        ]),
+        host,
+      );
+
+      expect(body().message).toBe('title: Too big: expected string to have <=200 characters');
+      expect(body().details).toEqual([
+        {
+          path: 'title',
+          code: 'too_big',
+          message: 'Too big: expected string to have <=200 characters',
+        },
+      ]);
+    });
+
+    /**
+     * The exact failure that sent someone looking: a `folderId` the deployed
+     * schema did not know about, refused by `.strict()` with a body-level issue
+     * and no path at all.
+     */
+    it('reports an unrecognised key against the body rather than nowhere', () => {
+      const { host, body } = hostFor();
+      filter.catch(
+        zodException([
+          { code: 'unrecognized_keys', path: [], message: 'Unrecognized key: "folderId"' },
+        ]),
+        host,
+      );
+
+      expect(body().message).toBe('Unrecognized key: "folderId"');
+      expect(body().details?.[0]).toMatchObject({ path: '', code: 'unrecognized_keys' });
+    });
+
+    it('writes a nested path the way a caller would address it', () => {
+      const { host, body } = hostFor();
+      filter.catch(
+        zodException([
+          { code: 'invalid_type', path: ['parts', 0, 'etag'], message: 'Invalid input' },
+        ]),
+        host,
+      );
+      expect(body().details?.[0].path).toBe('parts[0].etag');
+    });
+
+    it('summarises the first three and counts the rest', () => {
+      const { host, body } = hostFor();
+      filter.catch(
+        zodException(
+          ['a', 'b', 'c', 'd', 'e'].map((f) => ({
+            code: 'invalid_type',
+            path: [f],
+            message: 'Invalid',
+          })),
+        ),
+        host,
+      );
+
+      expect(body().message).toBe('a: Invalid; b: Invalid; c: Invalid (and 2 more)');
+      expect(body().details).toHaveLength(5);
+    });
+
+    /**
+     * A `ZodSerializationException` is a 500 — *our* response failed *our* own
+     * schema. The shape of an internal DTO is not something a caller is owed.
+     */
+    it('says nothing about a response that failed our own schema', () => {
+      const { host, body } = hostFor();
+      const exception = new HttpException(
+        {
+          statusCode: 500,
+          message: 'Validation failed',
+          errors: [{ path: ['storageKey'], message: 'Required' }],
+        },
+        500,
+      );
+      filter.catch(exception, host);
+
+      expect(body().details).toBeUndefined();
+      expect(JSON.stringify(body())).not.toContain('storageKey');
+    });
+
+    it('leaves an ordinary exception alone', () => {
+      const { host, body } = hostFor();
+      filter.catch(
+        new NotFoundException({ error: 'video_not_found', message: 'Video not found.' }),
+        host,
+      );
+      expect(body().details).toBeUndefined();
+      expect(body().message).toBe('Video not found.');
+    });
+  });
+
   it('echoes the request id so a report can be traced to one log line', () => {
     const { host, body } = hostFor('req-abc-123');
     filter.catch(new Error('boom'), host);
