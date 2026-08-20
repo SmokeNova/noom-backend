@@ -43,7 +43,6 @@ export interface MeResponse {
      * why a URL is the one thing that must not be stored.
      */
     avatarUrl: string | null;
-    role: string | null;
     defaultVisibility: UserProfileRow['defaultVisibility'];
     /** Whether a new recording gets a transcript without being asked (§12). */
     transcriptsEnabled: boolean;
@@ -51,7 +50,7 @@ export interface MeResponse {
   /**
    * Split out from `profile` because it is the one field routing depends on:
    * the web app sends a user to `/onboarding/*` if and only if this is false,
-   * which is what stops a returning user being asked the same three questions
+   * which is what stops a returning user being asked the same two questions
    * after every sign-in (§20 Phase 1).
    */
   onboarding: {
@@ -123,8 +122,7 @@ export class UsersService {
   /**
    * Marks onboarding finished and stores what it collected.
    *
-   * `onboardingCompletedAt` is only stamped once: re-running the flow (which
-   * the web app allows by navigating straight to `/onboarding/profile`) updates
+   * `onboardingCompletedAt` is only stamped once: re-running the flow updates
    * the answers without rewriting the date, so it keeps meaning "when this
    * account first got through" rather than "when these fields last changed".
    */
@@ -134,8 +132,6 @@ export class UsersService {
     const [updated] = await this.db
       .update(userProfile)
       .set({
-        displayName: input.displayName,
-        role: input.role ?? null,
         defaultVisibility: input.defaultVisibility,
         transcriptsEnabled: input.transcriptsEnabled,
         onboardingCompletedAt: existing.onboardingCompletedAt ?? new Date(),
@@ -342,7 +338,6 @@ export class UsersService {
       profile: {
         displayName: profile.displayName,
         avatarUrl: await this.signAvatar(profile.avatarKey),
-        role: profile.role,
         defaultVisibility: profile.defaultVisibility,
         transcriptsEnabled: profile.transcriptsEnabled,
       },

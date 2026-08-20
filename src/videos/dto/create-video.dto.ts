@@ -48,22 +48,6 @@ export const createVideoSchema = z
     /** What the browser's own picker resolved to — never what we asked for. */
     recordingMode: z.enum(['screen', 'window', 'tab']).optional(),
     hasAudio: z.boolean().default(true),
-
-    /**
-     * Where to file the recording, chosen on the save screen before the upload
-     * starts (§13.1).
-     *
-     * Previously the only way in was `PATCH /videos/:id { folderId }` *after* a
-     * save, which is a second round trip and a window — however short — in which
-     * a recording the user filed into "Client work" is sitting in Unsorted. The
-     * folder is part of what is being created, so it is created with it.
-     *
-     * `null` and omitted both mean the library's top level. The ownership check
-     * is the same `assertOwnedFolder` the PATCH uses, and it is not optional:
-     * without it this route would file *your* recording into *someone else's*
-     * folder and confirm the id was real by answering 201 (§15.1).
-     */
-    folderId: z.string().uuid().nullable().optional(),
   })
   .strict();
 

@@ -18,9 +18,8 @@ export const MAX_PARTS = 10_000;
 /** How long a minted upload part URL stays valid. */
 export const PART_URL_TTL_SEC = 15 * 60;
 
-/** Playback URL TTL. Shorter for `restricted` videos — the URL is a bearer token. */
+/** Playback URLs are short-lived bearer tokens, renewed by the watch page. */
 export const PLAYBACK_URL_TTL_SEC = 6 * 60 * 60;
-export const PLAYBACK_URL_TTL_RESTRICTED_SEC = 60 * 60;
 
 /**
  * Every object key is derived from a server-generated UUID. No user-supplied

@@ -22,7 +22,6 @@ const profile = (overrides: Partial<UserProfileRow> = {}): UserProfileRow =>
     displayName: 'Maya Kern',
     avatarKey: null,
     avatarBytes: 0,
-    role: null,
     defaultVisibility: 'private',
     transcriptsEnabled: true,
     onboardingCompletedAt: null,
@@ -99,7 +98,6 @@ describe('UsersService', () => {
         profile: {
           displayName: 'Maya Kern',
           avatarUrl: null,
-          role: null,
           defaultVisibility: 'private',
           transcriptsEnabled: true,
         },
@@ -166,8 +164,6 @@ describe('UsersService', () => {
 
   describe('completeOnboarding', () => {
     const input = {
-      displayName: 'Maya K.',
-      role: 'Engineer',
       defaultVisibility: 'link',
       transcriptsEnabled: true,
     } as const;
@@ -181,18 +177,13 @@ describe('UsersService', () => {
       await service.completeOnboarding(user, { ...input });
 
       expect(payloadOf(builder, 'set')).toMatchObject({
-        displayName: 'Maya K.',
-        role: 'Engineer',
         defaultVisibility: 'link',
+        transcriptsEnabled: true,
       });
       expect(payloadOf(builder, 'set')?.onboardingCompletedAt).toBeInstanceOf(Date);
     });
 
-    /**
-     * Re-running the flow (the web app allows navigating straight back to
-     * `/onboarding/profile`) updates the answers but must not rewrite the date,
-     * so it keeps meaning "when this account first got through".
-     */
+    /** Re-running the flow updates preferences without rewriting the first completion date. */
     it('keeps the original date when onboarding is run again', async () => {
       const first = new Date('2026-07-01T09:00:00Z');
       const builder = queryResult([profile({ onboardingCompletedAt: first })]);
@@ -203,21 +194,6 @@ describe('UsersService', () => {
       await service.completeOnboarding(user, { ...input });
 
       expect(payloadOf(builder, 'set')?.onboardingCompletedAt).toBe(first);
-    });
-
-    it('clears an answer that was left blank rather than keeping the old one', async () => {
-      const builder = queryResult([profile()]);
-      fake.select.mockReturnValueOnce(queryResult([profile({ role: 'Founder' })]));
-      fake.update.mockReturnValueOnce(builder);
-      fake.select.mockReturnValueOnce(queryResult([{ uploadsEnabled: true }]));
-
-      await service.completeOnboarding(user, {
-        displayName: 'Maya K.',
-        defaultVisibility: 'private',
-        transcriptsEnabled: true,
-      });
-
-      expect(payloadOf(builder, 'set')).toMatchObject({ role: null });
     });
   });
 

@@ -4,10 +4,8 @@ import { AuthService } from '../auth.service';
 import { REQUEST_USER_KEY } from '../auth.constants';
 
 /**
- * Resolves the session if there is one and never rejects. Used on watch pages
- * and comment reads, where an anonymous viewer is a first-class case but a
- * signed-in one should still be recognised (for `restricted` access and for
- * attributing views).
+ * Resolves the session if there is one and never rejects. Anonymous viewers are
+ * valid on link videos; a session still identifies the owner and attributes views.
  */
 @Injectable()
 export class OptionalAuthGuard implements CanActivate {

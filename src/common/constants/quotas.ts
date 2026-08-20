@@ -36,10 +36,6 @@ export const QUOTAS = {
   maxTranscriptsPerUser: 10,
   maxVideoDurationSec: 300,
   maxVideoBytes: 150 * MIB,
-  maxFoldersPerUser: 20,
-  maxFolderDepth: 3,
-  maxAccessGrantsPerVideo: 25,
-  maxCommentLength: 2000,
 
   // ── global (§2.6.4) ──────────────────────────────────────────────────────
   /** Default only — the live value comes from `GLOBAL_STORAGE_BUDGET_BYTES`. */
@@ -94,8 +90,3 @@ export const AVATAR = {
   /** How long the presigned GET on `/me` lasts. Re-minted on every read. */
   getUrlTtlSec: 6 * 60 * 60,
 } as const;
-
-/** The six reactions allowed on a comment (§10.3). */
-export const COMMENT_REACTIONS = ['👍', '❤️', '😂', '🎉', '🤔', '👀'] as const;
-
-export type CommentReaction = (typeof COMMENT_REACTIONS)[number];

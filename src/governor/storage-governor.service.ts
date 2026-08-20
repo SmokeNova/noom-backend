@@ -319,7 +319,7 @@ export class StorageGovernorService {
    * The kill switch (§2.6.4 step 6).
    *
    * Turning it off stops **new bytes** and nothing else — recording, playback,
-   * comments and sharing all keep working. That distinction is the whole design:
+   * playback and sharing keep working. That distinction is the whole design:
    * the site does not go down, it stops accepting uploads.
    */
   async setUploadsEnabled(enabled: boolean, reason: 'storage_full' | 'manual'): Promise<void> {

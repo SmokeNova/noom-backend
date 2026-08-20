@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COMMENT_REACTIONS, QUOTAS, RECORDING } from './quotas';
+import { QUOTAS, RECORDING } from './quotas';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 ** 3;
@@ -65,12 +65,5 @@ describe('QUOTAS', () => {
 
   it('releases an abandoned reservation within the hour', () => {
     expect(QUOTAS.reservationTtlSec).toBe(3600);
-  });
-});
-
-describe('COMMENT_REACTIONS', () => {
-  it('is a fixed whitelist of six, with no duplicates', () => {
-    expect(COMMENT_REACTIONS).toHaveLength(6);
-    expect(new Set(COMMENT_REACTIONS).size).toBe(6);
   });
 });

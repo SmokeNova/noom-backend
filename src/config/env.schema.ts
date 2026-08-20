@@ -110,7 +110,7 @@ export const envSchema = z.object({
    * **Optional, and unset is a supported configuration**: `GET /me` reports
    * `aiEnabled: false`, the web app hides every AI affordance, and
    * `POST /videos/:id/transcript` answers 503 rather than 500. Recording,
-   * sharing, comments and views have no dependency on it — the plan's §12.4
+   * sharing and views have no dependency on it — the plan's §12.4
    * point 1 promised AI would be optional, and this is where that is true or
    * not.
    *

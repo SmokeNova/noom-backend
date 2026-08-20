@@ -63,15 +63,7 @@ export class VideosController {
     return this.videos.getOwned(user, id);
   }
 
-  /**
-   * Title, description and the whole sharing model (§9.1) — visibility, the
-   * password, the expiry, and the two allow flags.
-   *
-   * Rate limited because setting a password is an Argon2id hash on a 0.1 CPU
-   * instance, and 19 MiB per call is not something an unbounded loop should be
-   * able to ask for (§14.2's reasoning for the sign-in limit, applied to the
-   * other route that hashes).
-   */
+  /** Updates owner metadata and the small sharing model. */
   @Patch(':id')
   @RateLimit({ limit: 60, windowSec: 3600, scope: 'user' })
   update(

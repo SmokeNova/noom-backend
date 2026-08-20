@@ -18,11 +18,10 @@ export interface ErrorBody {
   /**
    * Field-level detail, present only on a validation failure.
    *
-   * `path` is dotted (`folderId`, `parts[0].etag`) and empty-string means the
+   * `path` is dotted (`title`, `parts[0].etag`) and empty-string means the
    * body itself — which is where an unrecognised key lands, since it belongs to
    * no field. Never the *value* that was rejected: `code` and `message` come
-   * from our own schemas, and echoing input back is how a validation error on a
-   * password field ends up in a log.
+   * from our own schemas, so sensitive input is never echoed into logs.
    */
   details?: { path: string; code: string; message: string }[];
   requestId?: string;
@@ -74,8 +73,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
        *
        * Deliberately **not** `@SentryExceptionCaptured()`, which reports every
        * exception this filter catches. Most of them are 400s and 404s doing
-       * exactly what they were written to do — a wrong password, a slug that is
-       * not there, a body that failed validation — and a monitor that pages on
+       * exactly what they were written to do — a slug that is not there or a
+       * body that failed validation — and a monitor that pages on
        * ordinary refusals is a monitor people learn to ignore. Anything at 500
        * is by definition something no handler chose, which is the set worth
        * waking up for.
@@ -136,8 +135,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
      * `{ message: 'Validation failed', errors: ZodIssue[] }`, and this filter
      * used to keep the first half and drop the second — so every rejected body
      * in the whole API came back as the same four words with nothing to act on.
-     * It cost a real afternoon: a `folderId` the deployed schema did not yet
-     * know about was refused as an unrecognised key, and the response said only
+     * A field the deployed schema does not know is refused as an unrecognised
+     * key; without these details the response would say only
      * "Validation failed", which is indistinguishable from a bad uuid, a missing
      * title or a duration over the cap.
      *

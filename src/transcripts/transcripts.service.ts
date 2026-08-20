@@ -353,9 +353,8 @@ export class TranscriptsService {
   /**
    * The viewer's read, behind `VideoAccessGuard`.
    *
-   * Takes the `VideoAccessContext` the guard resolved rather than a slug, for
-   * the reason `CommentsService` does: a module that cannot look a video up by
-   * slug cannot accidentally answer for one the caller was never let into.
+   * Takes the `VideoAccessContext` the guard resolved rather than a slug so this
+   * service cannot accidentally answer for a video the caller was never let into.
    */
   async getForViewer(access: VideoAccessContext): Promise<TranscriptResponse> {
     return toTranscriptResponse(access.video, await this.load(access.video.id));

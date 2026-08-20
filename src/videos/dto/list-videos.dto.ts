@@ -32,23 +32,10 @@ export const listVideosSchema = z
      */
     cursor: z.string().max(120).optional(),
     limit: z.coerce.number().int().min(1).max(50).default(24),
-    /**
-     * Mirrors the library's sidebar filters. `all` is every visibility, and
-     * `restricted` joined the list when sharing became real — before Phase 4 no
-     * video could be in that state, so offering it would have been a filter
-     * guaranteed to return nothing.
-     */
-    filter: z.enum(['all', 'link', 'private', 'restricted']).default('all'),
+    /** `all` is every video; the other values match the two sharing choices. */
+    filter: z.enum(['all', 'link', 'private']).default('all'),
     q: z.string().trim().max(120).optional(),
     sort: z.enum(VIDEO_SORTS).default('newest'),
-    /**
-     * `root` is a value rather than an absence, because absent already means
-     * something: "every folder". Without the distinction the library could ask
-     * for everything or for one named folder, and never for "the videos I have
-     * not filed anywhere" — which is where a new recording lands and therefore
-     * the one view a user needs most.
-     */
-    folderId: z.union([z.literal('root'), z.string().uuid()]).optional(),
     /**
      * §13.2's "has transcript" filter. Coerced from the string a query param
      * always is: `?hasTranscript=false` must mean false, and `z.coerce.boolean`

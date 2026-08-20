@@ -5,14 +5,12 @@ import { ZodValidationPipe } from 'nestjs-zod';
 import { AiModule } from './ai/ai.module';
 import { AppController } from './app.controller';
 import { AuthModule } from './auth/auth.module';
-import { CommentsModule } from './comments/comments.module';
 import { CommonModule } from './common/common.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { ProxyGuard } from './common/guards/proxy.guard';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { ConfigModule } from './config/config.module';
 import { DatabaseModule } from './db/database.module';
-import { FoldersModule } from './folders/folders.module';
 import { GovernorModule } from './governor/governor.module';
 import { HealthModule } from './health/health.module';
 import { JobsModule } from './jobs/jobs.module';
@@ -26,11 +24,7 @@ import { UsersModule } from './users/users.module';
 import { VideosModule } from './videos/videos.module';
 import { ViewsModule } from './views/views.module';
 
-/**
- * Feature modules sit on top of the infrastructure ones above them, and the
- * order here is the dependency order: `FoldersModule` is below `VideosModule`
- * because it imports it (see its own note on why the edge runs that way).
- */
+/** Feature modules sit on top of the infrastructure modules they depend on. */
 @Module({
   imports: [
     /**
@@ -53,12 +47,10 @@ import { ViewsModule } from './views/views.module';
     StorageModule,
     GovernorModule,
     VideosModule,
-    FoldersModule,
     UploadModule,
     AiModule,
     TranscriptsModule,
     SharingModule,
-    CommentsModule,
     ViewsModule,
     SystemModule,
     JobsModule,
