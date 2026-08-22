@@ -495,7 +495,6 @@ describe('Noom API (e2e)', () => {
       expect(res.body).toMatchObject({
         slug: SLUG,
         owner: { name: 'Maya Kern', initials: 'MK' },
-        role: 'viewer',
       });
       expect(res.body.playbackUrl).toContain(`videos/${VIDEO_ID}/source.mp4`);
     });
@@ -511,6 +510,7 @@ describe('Noom API (e2e)', () => {
       expect(res.body).not.toHaveProperty('hasPassword');
       expect(res.body).not.toHaveProperty('expiresAt');
       expect(res.body).not.toHaveProperty('uniqueViewCount');
+      expect(res.body).not.toHaveProperty('role');
     });
 
     it('404s an unknown slug', async () => {

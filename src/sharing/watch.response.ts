@@ -1,5 +1,4 @@
 import type { VideoRow } from '../videos/video.response';
-import type { AccessRole } from './access-result';
 
 /** The deliberately narrow response returned to a viewer holding a public link. */
 export interface WatchResponse {
@@ -19,13 +18,11 @@ export interface WatchResponse {
   hasTranscript: boolean;
   summary: string | null;
   allowDownload: boolean;
-  role: AccessRole;
 }
 
 export function toWatchResponse(
   row: VideoRow,
   owner: { name: string; avatarUrl: string | null },
-  role: AccessRole,
   urls: { thumbnailUrl: string | null; playbackUrl: string | null },
 ): WatchResponse {
   return {
@@ -45,7 +42,6 @@ export function toWatchResponse(
     hasTranscript: row.transcriptStatus === 'ready',
     summary: row.transcriptStatus === 'ready' ? row.summary : null,
     allowDownload: row.allowDownload,
-    role,
   };
 }
 

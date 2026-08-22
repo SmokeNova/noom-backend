@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Body,
   Controller,
-  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -82,12 +81,6 @@ export class TranscriptsController {
     }
 
     return this.transcripts.start(user, id, audio, req.headers['content-type']);
-  }
-
-  @Delete('transcript')
-  @HttpCode(HttpStatus.NO_CONTENT)
-  remove(@CurrentUser() user: SessionUser, @Param('id', ParseUUIDPipe) id: string): Promise<void> {
-    return this.transcripts.remove(user, id);
   }
 
   /** Accept or dismiss the suggested title (§12.3). */

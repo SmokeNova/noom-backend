@@ -334,23 +334,6 @@ describe('TranscriptsService — the background run', () => {
   });
 });
 
-describe('TranscriptsService.remove', () => {
-  it('takes the summary and the suggestion with it', async () => {
-    const ctx = build();
-    const cleared = queryResult([]);
-    ctx.fake.update.mockReturnValueOnce(cleared);
-
-    await ctx.service.remove(TEST_USER, TEST_VIDEO_ID);
-
-    expect(ctx.fake.delete).toHaveBeenCalled();
-    expect(payloadOf(cleared, 'set')).toMatchObject({
-      transcriptStatus: 'none',
-      summary: null,
-      aiTitleSuggested: null,
-    });
-  });
-});
-
 describe('TranscriptsService.applyMetadata', () => {
   it('applies the suggestion when it is accepted', async () => {
     const ctx = build();

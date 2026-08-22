@@ -18,7 +18,7 @@ export class WatchService {
   ) {}
 
   async get(access: VideoAccessContext): Promise<WatchResponse> {
-    const { video, role } = access;
+    const { video } = access;
     const [owner, playbackUrl, thumbnailUrl] = await Promise.all([
       this.ownerOf(video.ownerId),
       this.videos.signPlayback(video),
@@ -26,7 +26,7 @@ export class WatchService {
         ? this.storage.signGetUrl(video.thumbnailKey, PLAYBACK_URL_TTL_SEC)
         : Promise.resolve(null),
     ]);
-    return toWatchResponse(video, owner, role, { playbackUrl, thumbnailUrl });
+    return toWatchResponse(video, owner, { playbackUrl, thumbnailUrl });
   }
 
   async playback(access: VideoAccessContext): Promise<{ url: string; expiresInSec: number }> {
