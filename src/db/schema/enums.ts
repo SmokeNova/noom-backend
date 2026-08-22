@@ -12,10 +12,7 @@ export const videoStatus = pgEnum('video_status', [
 export const visibility = pgEnum('visibility', [
   'private', // owner only
   'link', // anyone with the link (unlisted)
-  'restricted', // only emails on the access list
 ]);
-
-export const accessRole = pgEnum('access_role', ['viewer', 'commenter']);
 
 export const transcriptStatus = pgEnum('transcript_status', [
   'none',

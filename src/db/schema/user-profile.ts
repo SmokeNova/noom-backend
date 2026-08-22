@@ -48,7 +48,6 @@ export const userProfile = pgTable('user_profile', {
    * What onboarding collects. These are preferences, not identity: nothing
    * authorizes on them, so they are free-form within a length bound.
    */
-  role: varchar('role', { length: 40 }),
   /** Seeds `videos.visibility` on a new recording; changeable per video. */
   defaultVisibility: visibility('default_visibility').notNull().default('private'),
   /**

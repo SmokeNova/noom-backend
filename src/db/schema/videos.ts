@@ -10,7 +10,6 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import { user } from './auth';
-import { folders } from './folders';
 import { transcriptStatus, videoStatus, visibility } from './enums';
 
 export const videos = pgTable(
@@ -26,25 +25,12 @@ export const videos = pgTable(
     ownerId: text('owner_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
-    folderId: uuid('folder_id').references(() => folders.id, { onDelete: 'set null' }),
-
     title: varchar('title', { length: 200 }).notNull().default('Untitled recording'),
     description: text('description'),
 
     status: videoStatus('status').notNull().default('draft'),
     visibility: visibility('visibility').notNull().default('link'),
-    passwordHash: text('password_hash'), // argon2id, null = no password
-    /**
-     * Bumped whenever the password is set, changed or cleared. The access cookie
-     * holds an HMAC of `videoId + passwordVersion` rather than the password, so
-     * incrementing this revokes every cookie already handed out — which is what
-     * makes "change the password" mean something to someone who already typed
-     * the old one (§9.4).
-     */
-    passwordVersion: integer('password_version').notNull().default(0),
-    allowComments: boolean('allow_comments').notNull().default(true),
     allowDownload: boolean('allow_download').notNull().default(false),
-    expiresAt: timestamp('expires_at', { withTimezone: true }),
 
     // ── storage ────────────────────────────────────────────────────────────
     storageKey: text('storage_key').notNull(), // videos/{id}/source.mp4
@@ -90,15 +76,12 @@ export const videos = pgTable(
     // ── denormalized counters ──────────────────────────────────────────────
     viewCount: integer('view_count').notNull().default(0),
     uniqueViewCount: integer('unique_view_count').notNull().default(0),
-    commentCount: integer('comment_count').notNull().default(0),
-
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
   },
   (t) => [
     index('videos_owner_created_idx').on(t.ownerId, t.createdAt.desc()),
-    index('videos_folder_idx').on(t.folderId),
     index('videos_status_idx').on(t.status),
   ],
 );

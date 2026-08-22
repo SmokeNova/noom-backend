@@ -6,8 +6,7 @@ export type VideoRow = typeof videos.$inferSelect;
 /**
  * What the web app sees. Deliberately not the row.
  *
- * Three columns never leave this process: `passwordHash` (obviously),
- * `storageKey` and `uploadId`. The keys are the one thing standing between a
+ * `storageKey` and `uploadId` never leave this process. The keys are the one thing standing between a
  * private bucket and a caller who can ask us to sign arbitrary objects, and a
  * client that has never seen a key cannot be tricked into sending one back.
  */
@@ -42,19 +41,9 @@ export interface VideoResponse {
    * on an owner-scoped read — `WatchResponse` is what a viewer gets, and it
    * carries the two flags that change what *they* may do and nothing else.
    */
-  allowComments: boolean;
   allowDownload: boolean;
-  expiresAt: string | null;
-  /**
-   * Whether a password is set — never the hash, and never the password. The
-   * share sheet needs to render a toggle, which is one bit, and one bit is all
-   * that leaves this process.
-   */
-  hasPassword: boolean;
   viewCount: number;
   uniqueViewCount: number;
-  commentCount: number;
-  folderId: string | null;
 
   /**
    * The AI block (§12). Enough for the library card to show a "Transcript" chip
@@ -99,14 +88,9 @@ export function toVideoResponse(
     hasAudio: row.hasAudio,
     thumbnailUrl,
     playbackUrl,
-    allowComments: row.allowComments,
     allowDownload: row.allowDownload,
-    expiresAt: row.expiresAt?.toISOString() ?? null,
-    hasPassword: row.passwordHash !== null,
     viewCount: row.viewCount,
     uniqueViewCount: row.uniqueViewCount,
-    commentCount: row.commentCount,
-    folderId: row.folderId,
     transcriptStatus,
     transcriptError: transcriptStatus === 'failed' ? (row.transcriptError ?? 'timed_out') : null,
     summary: row.summary,

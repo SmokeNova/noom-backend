@@ -8,14 +8,12 @@ import {
 } from '@nestjs/common';
 import { and, eq, ilike, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { SessionUser } from '../auth/auth.service';
-import { hashPassword } from '../auth/password';
 import { QUOTAS } from '../common/constants/quotas';
 import { generateSlug, generateVideoId } from '../common/ids';
 import { DRIZZLE, type Database } from '../db/database.module';
-import { folders, transcripts, userProfile, videos } from '../db/schema';
+import { transcripts, userProfile, videos } from '../db/schema';
 import { StorageGovernorService } from '../governor/storage-governor.service';
 import {
-  PLAYBACK_URL_TTL_RESTRICTED_SEC,
   PLAYBACK_URL_TTL_SEC,
   STORAGE_PROVIDER,
   storageKeys,
@@ -75,18 +73,6 @@ export class VideosService {
       });
     }
 
-    /**
-     * Before the transaction, not inside it.
-     *
-     * A destination the caller does not own is a 404 that costs one indexed
-     * lookup; taking `SELECT ... FOR UPDATE` on the profile row first would hold
-     * a write lock for the length of that check on every create, to refuse a
-     * request that was never going to succeed. Nothing between here and the
-     * insert can invalidate the answer either — a folder cannot change owner,
-     * and one deleted in the gap fails on the foreign key.
-     */
-    await this.assertOwnedFolder(user, input.folderId ?? null);
-
     const id = generateVideoId();
 
     return this.db.transaction(async (tx) => {
@@ -128,10 +114,8 @@ export class VideosService {
           ownerId: user.id,
           title: input.title,
           status: 'draft',
-          // Seeded from onboarding's answer, changeable per video once sharing
-          // lands. Never `restricted`: a new video has no access list (§20 P1).
-          visibility:
-            profile.defaultVisibility === 'restricted' ? 'private' : profile.defaultVisibility,
+          // Seeded from onboarding's answer and changeable per video.
+          visibility: profile.defaultVisibility,
           storageKey: storageKeys.video(id, ext),
           mimeType: input.mimeType,
           sizeBytes: input.sizeBytes,
@@ -140,7 +124,6 @@ export class VideosService {
           height: input.height ?? null,
           recordingMode: input.recordingMode ?? null,
           hasAudio: input.hasAudio,
-          folderId: input.folderId ?? null,
         })
         .returning();
 
@@ -158,7 +141,7 @@ export class VideosService {
   }
 
   /**
-   * The owner's library (§13.2) — folder, search, sort, keyset pagination.
+   * The owner's library — search, sort, transcript filtering, and keyset pagination.
    *
    * The one join in here is `transcripts`, and it is a `LEFT JOIN` for two
    * different reasons at once: it is what lets `?q=` reach **spoken words** as
@@ -181,9 +164,6 @@ export class VideosService {
     ];
 
     if (query.filter !== 'all') conditions.push(eq(videos.visibility, query.filter));
-    if (query.folderId === 'root') conditions.push(isNull(videos.folderId));
-    else if (query.folderId) conditions.push(eq(videos.folderId, query.folderId));
-
     if (query.hasTranscript !== undefined) {
       conditions.push(
         query.hasTranscript ? isNotNull(transcripts.videoId) : isNull(transcripts.videoId),
@@ -302,40 +282,21 @@ export class VideosService {
   }
 
   /**
-   * The owner's edits (§16 `PATCH /videos/:id`) — title, description, and the
-   * whole of the sharing model (§9.1).
-   *
-   * The password is the one field that is not stored as it arrives: it is
-   * hashed, and **any** change to it (set, replace or clear) bumps
-   * `passwordVersion`, which invalidates every access cookie already issued.
-   * Clearing has to bump it too — otherwise "remove the password" would leave
-   * yesterday's cookie as a perfectly good key to a video whose lock was
-   * supposed to be gone.
+   * The owner's edits: title, description, the private/link choice, and whether
+   * a viewer may download a copy.
    */
   async update(
     user: SessionUser,
     videoId: string,
     input: UpdateVideoInput,
   ): Promise<VideoResponse> {
-    const row = await this.requireOwned(user, videoId);
+    await this.requireOwned(user, videoId);
 
     const patch: Partial<typeof videos.$inferInsert> = { updatedAt: new Date() };
     if (input.title !== undefined) patch.title = input.title;
     if (input.description !== undefined) patch.description = input.description || null;
-    if (input.folderId !== undefined) {
-      await this.assertOwnedFolder(user, input.folderId);
-      patch.folderId = input.folderId;
-    }
     if (input.visibility !== undefined) patch.visibility = input.visibility;
-    if (input.allowComments !== undefined) patch.allowComments = input.allowComments;
     if (input.allowDownload !== undefined) patch.allowDownload = input.allowDownload;
-    if (input.expiresAt !== undefined) {
-      patch.expiresAt = input.expiresAt === null ? null : new Date(input.expiresAt);
-    }
-    if (input.password !== undefined) {
-      patch.passwordHash = input.password === null ? null : await hashPassword(input.password);
-      patch.passwordVersion = row.passwordVersion + 1;
-    }
 
     const [updated] = await this.db
       .update(videos)
@@ -356,10 +317,6 @@ export class VideosService {
    * browser a URL that 404s from the bucket, which is a worse way to say "this
    * isn't playable" than a null the page can render an explanation for.
    *
-   * The TTL is the shorter of the two for a `restricted` video: the URL is a
-   * bearer token, so the more selective the audience the less time it should
-   * stay useful if it escapes (§15.1).
-   *
    * Public because the watch path signs the same URL for a viewer who has
    * already been through `VideoAccessGuard`. One implementation, so a change to
    * the TTL policy cannot apply to the owner and miss the audience it was
@@ -367,9 +324,7 @@ export class VideosService {
    */
   async signPlayback(row: VideoRow): Promise<string | null> {
     if (row.status !== 'ready') return null;
-    const ttl =
-      row.visibility === 'restricted' ? PLAYBACK_URL_TTL_RESTRICTED_SEC : PLAYBACK_URL_TTL_SEC;
-    return this.storage.signGetUrl(row.storageKey, ttl);
+    return this.storage.signGetUrl(row.storageKey, PLAYBACK_URL_TTL_SEC);
   }
 
   /**
@@ -383,12 +338,10 @@ export class VideosService {
    */
   async signDownload(row: VideoRow): Promise<string | null> {
     if (row.status !== 'ready') return null;
-    const ttl =
-      row.visibility === 'restricted' ? PLAYBACK_URL_TTL_RESTRICTED_SEC : PLAYBACK_URL_TTL_SEC;
     return this.storage.signDownloadUrl(
       row.storageKey,
       downloadFilename(row.title, row.slug, row.mimeType),
-      ttl,
+      PLAYBACK_URL_TTL_SEC,
     );
   }
 
@@ -449,34 +402,6 @@ export class VideosService {
       throw new NotFoundException({ error: 'video_not_found', message: 'Video not found.' });
     }
     return row;
-  }
-
-  /**
-   * The destination folder is the caller's, or a 404.
-   *
-   * §13.1 calls this "an easy IDOR to miss", and it is: without the `ownerId` in
-   * the predicate, `PATCH /videos/:id { folderId }` files *your* recording into
-   * *someone else's* folder, and the 200 that comes back confirms the folder id
-   * was real. `null` is always valid — it is the library's top level, which
-   * every account has.
-   *
-   * This lives here rather than on `FoldersService` on purpose. `FoldersModule`
-   * already imports `VideosModule` so `delete-contents` can soft-delete through
-   * one code path; calling back the other way would close the cycle for a single
-   * one-row query.
-   */
-  private async assertOwnedFolder(user: SessionUser, folderId: string | null): Promise<void> {
-    if (folderId === null) return;
-
-    const [row] = await this.db
-      .select({ id: folders.id })
-      .from(folders)
-      .where(and(eq(folders.id, folderId), eq(folders.ownerId, user.id)))
-      .limit(1);
-
-    if (!row) {
-      throw new NotFoundException({ error: 'folder_not_found', message: 'Folder not found.' });
-    }
   }
 
   private async withThumbnails(rows: VideoRow[]): Promise<VideoResponse[]> {

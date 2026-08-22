@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Request } from 'express';
-import {
-  ANON_ID_COOKIE,
-  cookieOptions,
-  parseCookies,
-  readCookie,
-  videoPasswordCookieName,
-} from './cookies';
+import { ANON_ID_COOKIE, cookieOptions, parseCookies, readCookie } from './cookies';
 
 const withHeader = (cookie?: string) => ({ headers: { cookie } }) as unknown as Request;
 
@@ -24,9 +18,8 @@ describe('parseCookies', () => {
   });
 
   it('keeps a value containing "=" whole — base64url padding survives', () => {
-    // The password token is base64url of an HMAC, and a naive `split('=')`
-    // would truncate one at its first padding character.
-    expect(parseCookies(withHeader('vpw_x=abc=def=='))).toEqual({ vpw_x: 'abc=def==' });
+    // A naive `split('=')` would truncate a padded value.
+    expect(parseCookies(withHeader('data=abc=def=='))).toEqual({ data: 'abc=def==' });
   });
 
   it('keeps the first of a duplicated name, as browsers intend', () => {
@@ -71,12 +64,5 @@ describe('cookie attributes', () => {
 
   it('drop `secure` outside production, or localhost would silently discard them', () => {
     expect(cookieOptions(false, 60).secure).toBe(false);
-  });
-});
-
-describe('videoPasswordCookieName', () => {
-  it('is scoped per video, so one password never unlocks another', () => {
-    expect(videoPasswordCookieName('abc')).toBe('vpw_abc');
-    expect(videoPasswordCookieName('def')).not.toBe(videoPasswordCookieName('abc'));
   });
 });

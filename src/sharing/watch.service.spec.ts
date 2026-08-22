@@ -10,7 +10,7 @@ function build() {
     signPlayback: vi.fn().mockResolvedValue('https://signed/playback'),
   };
 
-  const service = new WatchService({} as never, {} as never, videos as never, {} as never);
+  const service = new WatchService({} as never, {} as never, videos as never);
 
   return { service, videos };
 }

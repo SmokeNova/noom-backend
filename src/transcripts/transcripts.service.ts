@@ -353,46 +353,11 @@ export class TranscriptsService {
   /**
    * The viewer's read, behind `VideoAccessGuard`.
    *
-   * Takes the `VideoAccessContext` the guard resolved rather than a slug, for
-   * the reason `CommentsService` does: a module that cannot look a video up by
-   * slug cannot accidentally answer for one the caller was never let into.
+   * Takes the `VideoAccessContext` the guard resolved rather than a slug so this
+   * service cannot accidentally answer for a video the caller was never let into.
    */
   async getForViewer(access: VideoAccessContext): Promise<TranscriptResponse> {
     return toTranscriptResponse(access.video, await this.load(access.video.id));
-  }
-
-  /**
-   * Removes the transcript and everything derived from it.
-   *
-   * The summary and the suggested title go with it, and that is the point: they
-   * are statements *about* the transcript, so leaving a summary of a document
-   * the user deleted behind would be the deletion not meaning what it says.
-   * A title the owner already **accepted** stays — it is theirs now, and it is
-   * on the video, not on the transcript.
-   */
-  async remove(user: SessionUser, videoId: string): Promise<void> {
-    await this.videos.requireOwned(user, videoId);
-
-    /**
-     * **`transcript_count` is deliberately not decremented here.** Deleting the
-     * document does not un-spend the model call that produced it, and refunding
-     * would make the cap bypassable by deleting and regenerating. The UI warns
-     * before this is reached.
-     */
-    await this.db.transaction(async (tx) => {
-      await tx.delete(transcripts).where(eq(transcripts.videoId, videoId));
-      await tx
-        .update(videos)
-        .set({
-          transcriptStatus: 'none',
-          transcriptStartedAt: null,
-          transcriptError: null,
-          summary: null,
-          aiTitleSuggested: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(videos.id, videoId));
-    });
   }
 
   /**

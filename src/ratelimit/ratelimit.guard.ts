@@ -79,8 +79,6 @@ export class RateLimitGuard implements CanActivate {
     switch (scope) {
       case 'ip':
         return `${route}:ip:${ip}`;
-      case 'ip+resource':
-        return `${route}:ip:${ip}:res:${resourceOf()}`;
       case 'user+resource':
         // Same anonymous fallback as `'user'`, so a route that is guarded today
         // and optional-auth tomorrow does not silently share one bucket.

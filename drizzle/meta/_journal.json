@@ -71,6 +71,13 @@
       "when": 1785956448404,
       "tag": "0009_profile_avatars",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1787265777091,
+      "tag": "0010_simplify_product_scope",
+      "breakpoints": true
     }
   ]
 }

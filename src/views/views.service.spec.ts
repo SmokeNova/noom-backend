@@ -107,7 +107,7 @@ describe('ViewsService', () => {
       ctx.db.select.mockReturnValueOnce(queryResult([]));
       ctx.db.insert.mockReturnValueOnce(queryResult([{ id: SESSION_ID }]));
 
-      await ctx.service.start(access('commenter'), VIEWER, req(), res());
+      await ctx.service.start(access('viewer'), VIEWER, req(), res());
 
       expect(payloadOf(ctx.db.insert.mock.results[0]?.value, 'values')).toMatchObject({
         viewerId: VIEWER.id,

@@ -113,26 +113,6 @@ describe('RateLimitGuard', () => {
       expect(key).not.toContain('user_42');
     });
 
-    it('folds the route param into an ip+resource key', () => {
-      const { guard, limit } = guardWith({
-        limit: 5,
-        windowSec: 900,
-        scope: 'ip+resource',
-        resourceParam: 'id',
-      });
-      const { context } = buildContext({
-        params: { id: 'video_9' },
-        headers: { 'x-real-ip': '203.0.113.5' },
-      });
-
-      guard.canActivate(context);
-      expect(limit).toHaveBeenCalledWith(
-        expect.stringContaining('ip:203.0.113.5:res:video_9'),
-        5,
-        900,
-      );
-    });
-
     /**
      * §13.4's "5 transcript generations per video per hour". Keyed on the
      * account rather than the address because the budget being spent is the
@@ -180,8 +160,8 @@ describe('RateLimitGuard', () => {
     });
 
     it('separates two routes that share a limit and a caller', () => {
-      // The key includes Controller.handler, so `POST /comments` and
-      // `POST /videos` cannot drain each other's budget.
+      // The key includes Controller.handler, so unrelated routes cannot drain
+      // each other's budget.
       const { guard, limit } = guardWith({ limit: 5, windowSec: 60 });
       const { context } = buildContext({ userId: 'user_1' });
 

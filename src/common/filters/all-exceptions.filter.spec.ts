@@ -143,21 +143,16 @@ describe('AllExceptionsFilter', () => {
       ]);
     });
 
-    /**
-     * The exact failure that sent someone looking: a `folderId` the deployed
-     * schema did not know about, refused by `.strict()` with a body-level issue
-     * and no path at all.
-     */
     it('reports an unrecognised key against the body rather than nowhere', () => {
       const { host, body } = hostFor();
       filter.catch(
         zodException([
-          { code: 'unrecognized_keys', path: [], message: 'Unrecognized key: "folderId"' },
+          { code: 'unrecognized_keys', path: [], message: 'Unrecognized key: "legacyField"' },
         ]),
         host,
       );
 
-      expect(body().message).toBe('Unrecognized key: "folderId"');
+      expect(body().message).toBe('Unrecognized key: "legacyField"');
       expect(body().details?.[0]).toMatchObject({ path: '', code: 'unrecognized_keys' });
     });
 
@@ -255,7 +250,7 @@ describe('AllExceptionsFilter', () => {
       for (const exception of [
         new NotFoundException({ error: 'video_not_found', message: 'Video not found.' }),
         new BadRequestException('title is required'),
-        new ForbiddenException({ error: 'password_required', message: 'Password required.' }),
+        new ForbiddenException({ error: 'download_disabled', message: 'Download disabled.' }),
         new HttpException({ statusCode: 429, error: 'rate_limited' }, 429),
       ]) {
         filter.catch(exception, hostFor().host);

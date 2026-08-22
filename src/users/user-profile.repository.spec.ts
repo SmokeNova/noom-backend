@@ -8,7 +8,6 @@ const profile = (overrides: Partial<UserProfileRow> = {}): UserProfileRow =>
     displayName: 'Maya Kern',
     avatarKey: null,
     avatarBytes: 0,
-    role: null,
     transcriptCount: 0,
     defaultVisibility: 'private',
     transcriptsEnabled: true,

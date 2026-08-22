@@ -36,8 +36,8 @@ const SESSION_USER = {
 const PROFILE_ROW = {
   userId: 'user_1',
   displayName: 'Maya Kern',
-  avatarUrl: null,
-  role: 'Engineer',
+  avatarKey: null,
+  avatarBytes: 0,
   defaultVisibility: 'private',
   transcriptsEnabled: true,
   onboardingCompletedAt: null,
@@ -260,23 +260,20 @@ describe('Noom API (e2e)', () => {
       const res = await request(server())
         .post('/me/onboarding')
         .set('x-proxy-secret', PROXY_SECRET)
-        .send({ displayName: 'Maya Kern', admin: true })
+        .send({ defaultVisibility: 'private', admin: true })
         .expect(400);
 
       expect(res.body).toMatchObject({ statusCode: 400 });
     });
 
-    /**
-     * `restricted` means "only the addresses on this video's access list", so a
-     * brand-new video defaulting to it would be one nobody can open.
-     */
+    /** Only the two product sharing choices are valid defaults. */
     it('rejects restricted as a default visibility', async () => {
       getSession.mockResolvedValueOnce({ user: SESSION_USER });
 
       await request(server())
         .post('/me/onboarding')
         .set('x-proxy-secret', PROXY_SECRET)
-        .send({ displayName: 'Maya Kern', defaultVisibility: 'restricted' })
+        .send({ defaultVisibility: 'restricted', transcriptsEnabled: true })
         .expect(400);
     });
 
@@ -286,7 +283,7 @@ describe('Noom API (e2e)', () => {
       await request(server())
         .post('/me/onboarding')
         .set('x-proxy-secret', PROXY_SECRET)
-        .send({ displayName: 'Maya Kern' })
+        .send({ defaultVisibility: 'private', transcriptsEnabled: true })
         .expect(401);
     });
   });
@@ -448,7 +445,7 @@ describe('Noom API (e2e)', () => {
    * pin is that the guard is actually *on* these routes and that each denial
    * arrives as the status code the web app branches on.
    */
-  describe('watch, sharing, comments and views', () => {
+  describe('watch, sharing and views', () => {
     const SLUG = 'slug0000000000000000aa';
     const VIDEO_ID = '7a3f2c8e-0000-4000-8000-000000000001';
 
@@ -460,16 +457,11 @@ describe('Noom API (e2e)', () => {
       id: VIDEO_ID,
       slug: SLUG,
       ownerId: 'user_1',
-      folderId: null,
       title: 'Sprint demo',
       description: null,
       status: 'ready',
       visibility: 'link',
-      passwordHash: null,
-      passwordVersion: 0,
-      allowComments: true,
       allowDownload: false,
-      expiresAt: null,
       storageKey: `videos/${VIDEO_ID}/source.mp4`,
       thumbnailKey: null,
       uploadId: null,
@@ -481,11 +473,12 @@ describe('Noom API (e2e)', () => {
       recordingMode: 'screen',
       hasAudio: true,
       transcriptStatus: 'none',
+      transcriptStartedAt: null,
+      transcriptError: null,
       summary: null,
       aiTitleSuggested: null,
       viewCount: 0,
       uniqueViewCount: 0,
-      commentCount: 0,
       createdAt: new Date('2026-08-04T00:00:00Z'),
       updatedAt: new Date('2026-08-04T00:00:00Z'),
       deletedAt: null,
@@ -502,9 +495,6 @@ describe('Noom API (e2e)', () => {
       expect(res.body).toMatchObject({
         slug: SLUG,
         owner: { name: 'Maya Kern', initials: 'MK' },
-        role: 'viewer',
-        // Anonymous: may watch, may not post.
-        canComment: false,
       });
       expect(res.body.playbackUrl).toContain(`videos/${VIDEO_ID}/source.mp4`);
     });
@@ -520,6 +510,7 @@ describe('Noom API (e2e)', () => {
       expect(res.body).not.toHaveProperty('hasPassword');
       expect(res.body).not.toHaveProperty('expiresAt');
       expect(res.body).not.toHaveProperty('uniqueViewCount');
+      expect(res.body).not.toHaveProperty('role');
     });
 
     it('404s an unknown slug', async () => {
@@ -530,84 +521,22 @@ describe('Noom API (e2e)', () => {
       expect(res.body).toMatchObject({ error: 'video_not_found' });
     });
 
-    it('asks an anonymous visitor to sign in for a restricted video', async () => {
+    it('hides a private video behind the same 404 as an unknown slug', async () => {
       getSession.mockResolvedValueOnce(null);
-      db.select.mockReturnValueOnce(queryResult([readyVideo({ visibility: 'restricted' })]));
+      db.select.mockReturnValueOnce(queryResult([readyVideo({ visibility: 'private' })]));
 
-      const res = await get(`/watch/${SLUG}`).expect(401);
-      expect(res.body).toMatchObject({ error: 'auth_required' });
-    });
-
-    it('demands the password on a protected video, with a code the page branches on', async () => {
-      getSession.mockResolvedValueOnce(null);
-      db.select.mockReturnValueOnce(queryResult([readyVideo({ passwordHash: '$argon2id$x' })]));
-
-      const res = await get(`/watch/${SLUG}`).expect(403);
-      expect(res.body).toMatchObject({ error: 'password_required' });
-    });
-
-    it('answers 410 for an expired link', async () => {
-      getSession.mockResolvedValueOnce(null);
-      db.select.mockReturnValueOnce(
-        queryResult([readyVideo({ expiresAt: new Date('2020-01-01T00:00:00Z') })]),
-      );
-
-      await get(`/watch/${SLUG}`).expect(410);
+      const res = await get(`/watch/${SLUG}`).expect(404);
+      expect(res.body).toMatchObject({ error: 'video_not_found' });
     });
 
     it('is not reachable around the proxy, like everything else', async () => {
       await request(server()).get(`/watch/${SLUG}`).expect(403);
     });
 
-    /**
-     * The tightest limit in the project (§14.2), and the only endpoint where
-     * guessing a secret costs an attacker nothing but a request.
-     */
-    it('limits password attempts to five per IP and video', async () => {
-      const attempt = () =>
-        post(`/watch/${SLUG}/password`)
-          .set('x-real-ip', '203.0.113.55')
-          .send({ password: 'wrong-guess' });
-
-      for (let i = 0; i < 5; i++) {
-        db.select.mockReturnValueOnce(queryResult([readyVideo({ passwordHash: '$argon2id$x' })]));
-        await attempt().expect(401);
-      }
-
-      const res = await attempt().expect(429);
-      expect(res.body).toMatchObject({ error: 'rate_limited' });
-    });
-
-    it('404s a password submitted to a video that has none', async () => {
-      // Same answer as an unknown slug: a caller who cannot watch it should not
-      // learn whether it exists or whether it is locked.
-      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
-
-      await post(`/watch/${SLUG}/password`)
-        .set('x-real-ip', '203.0.113.56')
-        .send({ password: 'anything' })
-        .expect(404);
-    });
-
-    it('refuses an anonymous comment', async () => {
-      getSession.mockResolvedValueOnce(null);
-      await post(`/watch/${SLUG}/comments`).send({ body: 'hello' }).expect(401);
-    });
-
-    it('rejects a comment over the length cap', async () => {
-      getSession.mockResolvedValueOnce({ user: SESSION_USER });
-      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
-
-      await post(`/watch/${SLUG}/comments`)
-        .send({ body: 'x'.repeat(2001) })
-        .expect(400);
-    });
-
-    it('rejects an unknown key on a comment', async () => {
-      getSession.mockResolvedValueOnce({ user: SESSION_USER });
-      db.select.mockReturnValueOnce(queryResult([readyVideo()]));
-
-      await post(`/watch/${SLUG}/comments`).send({ body: 'hello', authorId: 'user_9' }).expect(400);
+    it('has no advanced-sharing or comment endpoints', async () => {
+      await post(`/watch/${SLUG}/password`).send({ password: 'anything' }).expect(404);
+      await post(`/watch/${SLUG}/invite`).send({ token: 'invite0000000000000abc' }).expect(404);
+      await post(`/watch/${SLUG}/comments`).send({ body: 'hello' }).expect(404);
     });
 
     it('opens a view session for an anonymous viewer and sets the anon cookie', async () => {
@@ -636,13 +565,13 @@ describe('Noom API (e2e)', () => {
       await get(`/videos/${VIDEO_ID}/analytics`).expect(401);
     });
 
-    it('rejects a PATCH password under the minimum length', async () => {
+    it('rejects removed sharing fields on PATCH', async () => {
       getSession.mockResolvedValueOnce({ user: SESSION_USER });
 
       await request(server())
         .patch(`/videos/${VIDEO_ID}`)
         .set('x-proxy-secret', PROXY_SECRET)
-        .send({ password: 'short' })
+        .send({ password: 'unused', expiresAt: null, allowComments: true })
         .expect(400);
     });
 
@@ -655,13 +584,6 @@ describe('Noom API (e2e)', () => {
         .send({ status: 'ready' })
         .expect(400);
     });
-
-    it('404s an invite claim for a video that is not there', async () => {
-      getSession.mockResolvedValueOnce({ user: SESSION_USER });
-      db.select.mockReturnValueOnce(queryResult([]));
-
-      await post(`/watch/${SLUG}/invite`).send({ token: 'invite0000000000000abc' }).expect(404);
-    });
   });
 
   /**
@@ -672,38 +594,14 @@ describe('Noom API (e2e)', () => {
    * `bootstrap.ts` hands the transcript upload a raw-body parser while every
    * other route still gets JSON.
    */
-  describe('folders and transcripts', () => {
+  describe('library and transcripts', () => {
     const get = (path: string) => request(server()).get(path).set('x-proxy-secret', PROXY_SECRET);
     const post = (path: string) => request(server()).post(path).set('x-proxy-secret', PROXY_SECRET);
 
     const VIDEO_ID = '7a3f2c8e-0000-4000-8000-000000000001';
-    const FOLDER_ID = '11111111-0000-4000-8000-000000000001';
-
-    it('401s the folder tree without a session', async () => {
-      getSession.mockResolvedValueOnce(null);
-      await get('/folders').expect(401);
-    });
-
-    it('is not reachable around the proxy', async () => {
-      await request(server()).get('/folders').expect(403);
-    });
-
-    it('rejects a folder name that is only whitespace', async () => {
-      getSession.mockResolvedValueOnce({ user: SESSION_USER });
-      await post('/folders').send({ name: '   ' }).expect(400);
-    });
-
-    it('rejects unknown keys on a folder', async () => {
-      getSession.mockResolvedValueOnce({ user: SESSION_USER });
-      await post('/folders').send({ name: 'Work', colour: 'blue' }).expect(400);
-    });
-
-    it('rejects a delete strategy that is not one of the two', async () => {
-      getSession.mockResolvedValueOnce({ user: SESSION_USER });
-      await request(server())
-        .delete(`/folders/${FOLDER_ID}?strategy=burn-it-all`)
-        .set('x-proxy-secret', PROXY_SECRET)
-        .expect(400);
+    it('has no folder API', async () => {
+      await get('/folders').expect(404);
+      await post('/folders').send({ name: 'Work' }).expect(404);
     });
 
     it('rejects a sort the library does not offer', async () => {
@@ -711,7 +609,7 @@ describe('Noom API (e2e)', () => {
       await get('/videos?sort=random').expect(400);
     });
 
-    it('rejects a folderId that is neither a uuid nor "root"', async () => {
+    it('rejects the retired folder query parameter', async () => {
       getSession.mockResolvedValueOnce({ user: SESSION_USER });
       await get('/videos?folderId=somewhere').expect(400);
     });
