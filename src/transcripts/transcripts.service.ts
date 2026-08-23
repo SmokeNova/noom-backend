@@ -109,7 +109,7 @@ export class TranscriptsService {
     if (!this.provider.enabled) {
       throw new ServiceUnavailableException({
         error: 'ai_disabled',
-        message: 'Transcripts are not available on this deployment.',
+        message: 'Transcripts are unavailable right now.',
       });
     }
 

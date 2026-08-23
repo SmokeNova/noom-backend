@@ -91,7 +91,7 @@ export class VideosService {
       if (profile.videoCount >= QUOTAS.maxVideosPerUser) {
         throw new ForbiddenException({
           error: 'quota_videos_exceeded',
-          message: `You have reached the limit of ${QUOTAS.maxVideosPerUser} videos. Delete one to record another.`,
+          message: `You have reached the limit of ${QUOTAS.maxVideosPerUser} recordings. Delete one to record another.`,
         });
       }
 
@@ -399,7 +399,7 @@ export class VideosService {
        * turns `GET /videos/:id` into an oracle for enumerating other people's
        * videos — the reason slugs are random in the first place (§15.1).
        */
-      throw new NotFoundException({ error: 'video_not_found', message: 'Video not found.' });
+      throw new NotFoundException({ error: 'video_not_found', message: 'Recording not found.' });
     }
     return row;
   }

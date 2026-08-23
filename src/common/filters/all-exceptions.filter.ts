@@ -135,8 +135,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
      * `{ message: 'Validation failed', errors: ZodIssue[] }`, and this filter
      * used to keep the first half and drop the second — so every rejected body
      * in the whole API came back as the same four words with nothing to act on.
-     * A field the deployed schema does not know is refused as an unrecognised
-     * key; without these details the response would say only
+     * This failure mode has already cost real debugging time: a client sent a
+     * field the deployed schema did not know, it was correctly refused as an
+     * unrecognised key, and without these details the response said only
      * "Validation failed", which is indistinguishable from a bad uuid, a missing
      * title or a duration over the cap.
      *

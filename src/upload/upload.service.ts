@@ -252,7 +252,7 @@ export class UploadService {
     if (row.status === 'ready') {
       throw new ConflictException({
         error: 'upload_already_complete',
-        message: 'This upload has already finished. Delete the video instead.',
+        message: 'This upload has already finished. Delete the recording instead.',
       });
     }
 
@@ -275,7 +275,7 @@ export class UploadService {
     if (row.status === 'ready') {
       throw new ConflictException({
         error: 'upload_already_complete',
-        message: 'This video has already been uploaded.',
+        message: 'This recording has already been uploaded.',
       });
     }
   }

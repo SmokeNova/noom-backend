@@ -8,7 +8,16 @@ export type RateLimitScope =
   | 'user'
   /** Per client IP, read from the trusted proxy headers. */
   | 'ip'
-  /** Per signed-in user and route resource, used for transcript generation. */
+  /**
+   * Per signed-in user and route resource, used for transcript generation.
+   *
+   * The caller is a known owner spending the project's shared AI allowance, so
+   * the account—not its current IP—is the identity that must keep the budget.
+   * An IP key would let one account reset its limit by changing networks and
+   * would make unrelated users behind one office or campus NAT punish each
+   * other. The resource suffix also prevents work on one video from consuming
+   * the route allowance for every other video the owner has.
+   */
   | 'user+resource';
 
 export interface RateLimitOptions {

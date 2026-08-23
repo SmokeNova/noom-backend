@@ -49,5 +49,5 @@ export class VideoAccessGuard implements CanActivate {
 }
 
 function notFound(): NotFoundException {
-  return new NotFoundException({ error: 'video_not_found', message: 'Video not found.' });
+  return new NotFoundException({ error: 'video_not_found', message: 'Recording not found.' });
 }

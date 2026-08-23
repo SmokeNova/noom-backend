@@ -122,6 +122,10 @@ export class UsersService {
   /**
    * Marks onboarding finished and stores what it collected.
    *
+   * Display name is intentionally absent here: Better Auth collected the name
+   * at signup, `ensureUserProfile` used it to seed this row, and later edits go
+   * through `PATCH /me/profile`. Onboarding now owns preferences only.
+   *
    * `onboardingCompletedAt` is only stamped once: re-running the flow updates
    * the answers without rewriting the date, so it keeps meaning "when this
    * account first got through" rather than "when these fields last changed".
@@ -133,7 +137,9 @@ export class UsersService {
       .update(userProfile)
       .set({
         defaultVisibility: input.defaultVisibility,
-        transcriptsEnabled: input.transcriptsEnabled,
+        // The no-AI deployment has no transcript step. Keep that path opt-out
+        // even if an older client submits a stale `true` value.
+        transcriptsEnabled: this.ai.enabled ? input.transcriptsEnabled : false,
         onboardingCompletedAt: existing.onboardingCompletedAt ?? new Date(),
       })
       .where(eq(userProfile.userId, user.id))

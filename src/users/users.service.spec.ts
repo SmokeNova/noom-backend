@@ -183,6 +183,23 @@ describe('UsersService', () => {
       expect(payloadOf(builder, 'set')?.onboardingCompletedAt).toBeInstanceOf(Date);
     });
 
+    it('keeps automatic transcripts off when no AI provider is available', async () => {
+      service = build(false);
+      const builder = queryResult([
+        profile({ transcriptsEnabled: false, onboardingCompletedAt: new Date() }),
+      ]);
+      fake.select.mockReturnValueOnce(queryResult([profile({ transcriptsEnabled: false })]));
+      fake.update.mockReturnValueOnce(builder);
+      fake.select.mockReturnValueOnce(queryResult([{ uploadsEnabled: true }]));
+
+      await service.completeOnboarding(user, { ...input });
+
+      expect(payloadOf(builder, 'set')).toMatchObject({
+        defaultVisibility: 'link',
+        transcriptsEnabled: false,
+      });
+    });
+
     /** Re-running the flow updates preferences without rewriting the first completion date. */
     it('keeps the original date when onboarding is run again', async () => {
       const first = new Date('2026-07-01T09:00:00Z');

@@ -1,15 +1,15 @@
 # Noom API
 
 The NestJS backend for Noom, a focused Loom-style portfolio project. It owns authentication,
-video metadata, direct-to-object-storage upload coordination, simple public/private sharing,
+recording metadata, direct-to-object-storage upload coordination, simple private/link sharing,
 transcripts, view analytics, quotas, and operational storage safeguards.
 
-Noom intentionally has two video visibility states:
+Noom intentionally has two recording visibility states:
 
-- `private` — only the owner can read or play the video;
+- `private` — only the owner can read or play the recording;
 - `link` — anyone holding the unlisted slug can read and play it.
 
-Folders, comments, per-email grants, video passwords, and expiring share links are deliberately
+Folders, comments, per-email grants, recording passwords, and expiring share links are deliberately
 outside the project scope. Account passwords remain protected with Argon2id through Better Auth.
 
 ## Stack
@@ -31,7 +31,7 @@ first-party and lets the API reject requests that bypass the frontend proxy.
 
 Large recording bytes also avoid both application servers:
 
-1. the authenticated frontend creates a video draft;
+1. the authenticated frontend creates a recording draft;
 2. this API reserves global storage budget and returns multipart signed URLs;
 3. the browser uploads parts directly to the bucket;
 4. the API verifies the stored object and commits the upload;
@@ -52,14 +52,14 @@ All authenticated routes require the session resolved by Better Auth.
 | Library    | `GET /videos`, `POST /videos`, `GET/PATCH/DELETE /videos/:id`                    |
 | Upload     | `/videos/:id/upload/*`, `/videos/:id/thumbnail-url`                              |
 | Sharing    | `GET /watch/:slug`, playback, download, transcript, and view-session routes      |
-| AI         | owner transcript generation/deletion and AI-title decision routes                |
+| AI         | owner transcript generation and AI-title decision routes                         |
 | Analytics  | `GET /videos/:id/analytics` and view heartbeats                                  |
 | Operations | health checks and operator-only storage state/kill-switch routes                 |
 
 The public access guard has one intentionally small rule set:
 
 - an owner can access either visibility;
-- an anonymous or signed-in viewer can access a ready `link` video;
+- an anonymous or signed-in viewer can access a ready `link` recording;
 - every other public read returns the same not-found response.
 
 This avoids exposing whether a guessed private slug exists.
@@ -69,7 +69,10 @@ This avoids exposing whether a guessed private slug exists.
 Onboarding persists two settings on `user_profile`:
 
 - `default_visibility` (`private` or `link`);
-- `transcripts_enabled`.
+- `transcripts_enabled`, which defaults to `false` for new accounts.
+
+When no AI provider is configured, onboarding skips the transcript step and persists that default
+as off. The recording and sharing product remains fully usable.
 
 `POST /videos` consumes the visibility default. The frontend uses the transcript preference after
 upload when deciding whether to submit extracted audio. Both settings are also editable through
@@ -79,8 +82,8 @@ upload when deciding whether to submit extracted audio. Both settings are also e
 
 The portfolio deployment is intentionally bounded:
 
-- 10 videos per user;
-- 5 minutes per video;
+- 10 recordings per user;
+- 5 minutes per recording;
 - 150 MiB maximum object size;
 - 10 transcript generations per user;
 - 8 GiB global storage budget by default.
