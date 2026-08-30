@@ -17,6 +17,7 @@ import {
 } from '../ai/ai.port';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { transcripts, userProfile, videos } from '../db/schema';
 import type { VideoAccessContext } from '../sharing/video-access.guard';
@@ -76,6 +77,7 @@ export class TranscriptsService {
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(TRANSCRIPTION_PROVIDER) private readonly provider: TranscriptionProvider,
     private readonly videos: VideosService,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
   get enabled(): boolean {
@@ -198,7 +200,11 @@ export class TranscriptsService {
      * takes the process down.
      */
     void this.run(marked, user.id, audio, mimeType).catch((error: unknown) => {
-      this.logger.error(`Transcript task crashed for ${videoId}`, error);
+      this.errors.capture(error, {
+        feature: 'transcripts',
+        operation: 'background_task',
+        resourceId: videoId,
+      });
     });
 
     return toTranscriptResponse(marked, null);
@@ -338,6 +344,15 @@ export class TranscriptsService {
       this.logger.warn(
         `Transcript failed for ${video.id}: ${code} — ${error instanceof Error ? error.message : String(error)}`,
       );
+      if (code !== 'ai_disabled' && code !== 'too_large') {
+        this.errors.capture(error, {
+          feature: 'transcripts',
+          operation: 'generate',
+          level: 'warning',
+          resourceId: video.id,
+          code,
+        });
+      }
       await this.fail(video.id, code);
     } finally {
       this.inFlight -= 1;

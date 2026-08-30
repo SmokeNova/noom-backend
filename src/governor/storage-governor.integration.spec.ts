@@ -10,8 +10,8 @@ import { StorageGovernorService } from './storage-governor.service';
 /**
  * The concurrency test §21 asks for, against a real Postgres.
  *
- * **Why not Testcontainers**, which is already a devDependency: it needs a Docker
- * daemon, and there is none on the machine this was written on or in the free CI
+ * **Why not Testcontainers:** it needs a Docker daemon, and there is none on the
+ * machine this was written on or in the free CI
  * this project targets. A test that cannot run is worse than no test — it reads
  * as coverage while asserting nothing. So this runs against whatever
  * `TEST_DATABASE_URL` points at (the dev Neon project is fine) and **skips

@@ -1,14 +1,12 @@
-import { Logger } from '@nestjs/common';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import type { Env } from '../config/env.schema';
+import { reportError } from '../common/observability/error-reporter';
 import type { Database } from '../db/database.module';
 import * as schema from '../db/schema';
 import { ensureUserProfile } from '../users/user-profile.repository';
 import { AUTH_BASE_PATH } from './auth.constants';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword, verifyPassword } from './password';
-
-const logger = new Logger('AuthDatabaseHooks');
 
 export type Auth = ReturnType<typeof createAuth>;
 
@@ -155,10 +153,12 @@ export function createAuth(db: Database, env: AuthEnv) {
             try {
               await ensureUserProfile(db, created.id, created.name);
             } catch (error) {
-              logger.error(
-                `Failed to create user_profile for ${created.id}; the read path will retry`,
-                error instanceof Error ? error.stack : String(error),
-              );
+              reportError(error, {
+                feature: 'auth',
+                operation: 'create_profile',
+                level: 'warning',
+                userId: created.id,
+              });
             }
           },
         },

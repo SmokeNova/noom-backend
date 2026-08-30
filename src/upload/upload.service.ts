@@ -10,6 +10,7 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { userProfile, videos } from '../db/schema';
 import { StorageGovernorService } from '../governor/storage-governor.service';
@@ -65,6 +66,7 @@ export class UploadService {
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly videosService: VideosService,
     private readonly governor: StorageGovernorService,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
   /**
@@ -333,7 +335,12 @@ export class UploadService {
     );
 
     await this.storage.delete(row.storageKey).catch((error: unknown) => {
-      this.logger.error(`Could not delete oversized object ${row.storageKey}: ${String(error)}`);
+      this.errors.capture(error, {
+        feature: 'upload',
+        operation: 'delete_oversized_object',
+        level: 'warning',
+        resourceId: row.id,
+      });
     });
     await this.db
       .update(videos)

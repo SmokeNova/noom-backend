@@ -7,6 +7,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { and, eq, ilike, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
 import { generateSlug, generateVideoId } from '../common/ids';
@@ -47,6 +48,7 @@ export class VideosService {
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly governor: StorageGovernorService,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
   /**
@@ -431,9 +433,12 @@ export class VideosService {
     try {
       await this.storage.abortMultipart(row.storageKey, row.uploadId);
     } catch (error) {
-      this.logger.warn(
-        `Could not abort multipart ${row.uploadId} for ${row.id}: ${String(error)} — leaving it to the sweeper`,
-      );
+      this.errors.capture(error, {
+        feature: 'videos',
+        operation: 'abort_dangling_upload',
+        level: 'warning',
+        resourceId: row.id,
+      });
     }
   }
 }

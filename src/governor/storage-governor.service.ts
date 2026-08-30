@@ -9,6 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { and, eq, gt, isNull, lt, sql, sum } from 'drizzle-orm';
 import { QUOTAS } from '../common/constants/quotas';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import type { Env } from '../config/env.schema';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { APP_STATE_ID, appState, uploadReservations, userProfile, videos } from '../db/schema';
@@ -63,6 +64,7 @@ export class StorageGovernorService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     config: ConfigService<Env, true>,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {
     this.budgetBytes = config.get('GLOBAL_STORAGE_BUDGET_BYTES', { infer: true });
     this.warnRatio = config.get('STORAGE_WARN_RATIO', { infer: true });
@@ -453,6 +455,11 @@ export class StorageGovernorService {
     const state = await this.state();
     if (!state.uploadsEnabled) return;
 
+    this.errors.captureMessage('Storage budget reached the automatic upload stop', {
+      feature: 'storage',
+      operation: 'budget_trip',
+      level: 'warning',
+    });
     await this.setUploadsEnabled(false, 'storage_full');
   }
 

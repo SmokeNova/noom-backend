@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import type { Env } from '../config/env.schema';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { StorageGovernorService } from '../governor/storage-governor.service';
@@ -41,6 +42,7 @@ export class StorageReconcileJob {
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly governor: StorageGovernorService,
     config: ConfigService<Env, true>,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {
     this.budgetBytes = config.get('GLOBAL_STORAGE_BUDGET_BYTES', { infer: true });
   }
@@ -65,12 +67,11 @@ export class StorageReconcileJob {
         `ledger ${usedBytes}, drift ${drift}, budget ${this.budgetBytes}`;
 
       if (Math.abs(drift) > DRIFT_ALERT_BYTES) {
-        /**
-         * Logged at `error` so Sentry picks it up. Drift in either direction is
-         * a problem: the bucket holding more than the ledger means bytes nobody
-         * is accounting for, and holding less means budget being withheld from
-         * users for objects that are not there.
-         */
+        this.errors.captureMessage('Storage ledger drift exceeded the alert threshold', {
+          feature: 'storage',
+          operation: 'reconcile_drift',
+          level: 'error',
+        });
         this.logger.error(`${message} — drift over ${DRIFT_ALERT_BYTES} bytes`);
       } else {
         this.logger.log(message);
@@ -80,7 +81,10 @@ export class StorageReconcileJob {
       //    an automatic pause lifts itself. A manual one never does.
       await this.governor.maybeUntrip();
     } catch (error) {
-      this.logger.error('Storage reconcile failed', error instanceof Error ? error.stack : error);
+      this.errors.capture(error, {
+        feature: 'storage',
+        operation: 'reconcile',
+      });
     }
   }
 }

@@ -7,8 +7,11 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
-import * as Sentry from '@sentry/nestjs';
 import type { Request, Response } from 'express';
+import { REQUEST_USER_KEY } from '../../auth/auth.constants';
+import type { SessionUser } from '../../auth/auth.service';
+import { ErrorReporter } from '../observability/error-reporter';
+import { sanitizeUrl } from '../observability/sentry-privacy';
 
 export interface ErrorBody {
   statusCode: number;
@@ -33,6 +36,16 @@ export interface ErrorBody {
  */
 const MESSAGE_ISSUE_LIMIT = 3;
 
+/** Capacity and kill-switch responses are product states, not application defects. */
+const EXPECTED_OPERATIONAL_ERRORS = new Set([
+  'ai_busy',
+  'ai_disabled',
+  'storage_full',
+  'storage_paused',
+  'upstream_timeout',
+  'upstream_unreachable',
+]);
+
 /** A zod issue, as far as this file needs to care. */
 interface ZodIssueLike {
   path?: unknown[];
@@ -50,6 +63,8 @@ interface ZodIssueLike {
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
 
+  constructor(private readonly errors: ErrorReporter = new ErrorReporter()) {}
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const req = ctx.getRequest<Request>();
@@ -58,12 +73,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const body = this.toErrorBody(exception);
     if (typeof requestId === 'string') body.requestId = requestId;
+    const route = routeOf(req);
 
-    if (body.statusCode >= 500) {
-      this.logger.error(
-        `${req.method} ${req.url} -> ${body.statusCode}`,
-        exception instanceof Error ? exception.stack : String(exception),
-      );
+    const expectedOperationalError = EXPECTED_OPERATIONAL_ERRORS.has(body.error);
+
+    if (body.statusCode >= 500 && !expectedOperationalError) {
       /**
        * **Reported here, and only here.** A global filter is the end of the
        * line: Nest hands the exception to it and never re-throws, so nothing
@@ -72,21 +86,25 @@ export class AllExceptionsFilter implements ExceptionFilter {
        * Sentry received nothing at all from a 500.
        *
        * Deliberately **not** `@SentryExceptionCaptured()`, which reports every
-       * exception this filter catches. Most of them are 400s and 404s doing
-       * exactly what they were written to do — a slug that is not there or a
-       * body that failed validation — and a monitor that pages on
-       * ordinary refusals is a monitor people learn to ignore. Anything at 500
-       * is by definition something no handler chose, which is the set worth
-       * waking up for.
+       * exception this filter catches. Ordinary 4xx refusals and named
+       * capacity/kill-switch responses are the system doing what it was built
+       * to do. A monitor that pages on those is one people learn to ignore.
        *
        * No DSN means the SDK no-ops, so this costs nothing in development or in
        * the test suite.
        */
-      Sentry.captureException(exception, {
-        tags: { requestId: typeof requestId === 'string' ? requestId : undefined },
+      const user = Reflect.get(req, REQUEST_USER_KEY) as SessionUser | undefined;
+      this.errors.capture(exception, {
+        feature: 'http',
+        operation: 'request',
+        requestId: typeof requestId === 'string' ? requestId : undefined,
+        userId: user?.id,
+        status: body.statusCode,
+        code: body.error,
+        route: `${req.method} ${route}`,
       });
     } else {
-      this.logger.warn(`${req.method} ${req.url} -> ${body.statusCode} ${body.error}`);
+      this.logger.warn(`${req.method} ${route} -> ${body.statusCode} ${body.error}`);
     }
 
     res.status(body.statusCode).json(body);
@@ -157,6 +175,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     return body;
   }
+}
+
+function routeOf(req: Request): string {
+  const configured = (req.route as { path?: unknown } | undefined)?.path;
+  if (typeof configured === 'string') return `${req.baseUrl ?? ''}${configured}`;
+  return sanitizeUrl(req.originalUrl ?? req.url) ?? '/unknown';
 }
 
 function toZodIssues(errors: unknown): ZodIssueLike[] | null {
