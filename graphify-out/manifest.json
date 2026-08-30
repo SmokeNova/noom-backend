@@ -894,16 +894,6 @@
     "ast_hash": "2e29c8479ec75d655cce4ba52611194f",
     "semantic_hash": ""
   },
-  ".codex/hooks.json": {
-    "mtime": 1786695157.1454144,
-    "ast_hash": "b72ce82e4e047382b4bed70747f09f35",
-    "semantic_hash": ""
-  },
-  "AGENTS.md": {
-    "mtime": 1786695157.1454144,
-    "ast_hash": "b98d3f7e9adec687148385aed8f6a3ed",
-    "semantic_hash": ""
-  },
   "drizzle/0010_simplify_product_scope.sql": {
     "mtime": 1787265813.6636565,
     "ast_hash": "a395c26ea2ba4206fff20e31719fe17e",
@@ -922,121 +912,6 @@
   "drizzle/meta/0011_snapshot.json": {
     "mtime": 1787483168.1438866,
     "ast_hash": "a78a396c1f1e9fdcdf256a8caf34dbf6",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/LICENSE.txt": {
-    "mtime": 1787499600.6891797,
-    "ast_hash": "0bfdc0ac8ba46ed583d8fccc1e347dff",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/SKILL.md": {
-    "mtime": 1787499600.6891797,
-    "ast_hash": "9f3a5b389f97c0951dfc588da8391679",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/agents/openai.yaml": {
-    "mtime": 1787499600.6891797,
-    "ast_hash": "3efbd5602298c0bdd0194f1624c67cc4",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/golang-general-backend-security.md": {
-    "mtime": 1787499600.6901803,
-    "ast_hash": "8aafcb3ddf00de8a535b07f5200e879d",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/javascript-express-web-server-security.md": {
-    "mtime": 1787499600.6901803,
-    "ast_hash": "6278ffde1496f5181877da91c412cf86",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/javascript-general-web-frontend-security.md": {
-    "mtime": 1787499600.6911793,
-    "ast_hash": "57282066da904716d09286eb62fb6ac2",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/javascript-jquery-web-frontend-security.md": {
-    "mtime": 1787499600.6911793,
-    "ast_hash": "47d53f17b7fd956c95fc182420aaeda6",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/javascript-typescript-nextjs-web-server-security.md": {
-    "mtime": 1787499600.6921804,
-    "ast_hash": "1159172e24aeda71e5e787a5ecb28300",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/javascript-typescript-react-web-frontend-security.md": {
-    "mtime": 1787499600.6921804,
-    "ast_hash": "37eeb767688b551f656d094aa4e09540",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/javascript-typescript-vue-web-frontend-security.md": {
-    "mtime": 1787499600.6921804,
-    "ast_hash": "a45286291832a9b7d7307b0b624e1cdb",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/python-django-web-server-security.md": {
-    "mtime": 1787499600.6931806,
-    "ast_hash": "22aa199aca7d03c436774d603d966dc2",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/python-fastapi-web-server-security.md": {
-    "mtime": 1787499600.6931806,
-    "ast_hash": "56ad2634eda6b9f80eab5fb7eecca76b",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-best-practices/references/python-flask-web-server-security.md": {
-    "mtime": 1787499600.6941803,
-    "ast_hash": "d95cae787eb7a2df05c96c3107722498",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-threat-model/LICENSE.txt": {
-    "mtime": 1787499600.6973853,
-    "ast_hash": "0bfdc0ac8ba46ed583d8fccc1e347dff",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-threat-model/SKILL.md": {
-    "mtime": 1787499600.6983862,
-    "ast_hash": "6b900c55fae99db9586d74a130435340",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-threat-model/agents/openai.yaml": {
-    "mtime": 1787499600.6983862,
-    "ast_hash": "1aa81ed12366328812313b4b517839a6",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-threat-model/references/prompt-template.md": {
-    "mtime": 1787499600.6993854,
-    "ast_hash": "a0e0e85015fea31c074f0ccd1268c011",
-    "semantic_hash": ""
-  },
-  ".agents/skills/security-threat-model/references/security-controls-and-assets.md": {
-    "mtime": 1787499600.6993854,
-    "ast_hash": "48359fccc5dfe2e2eb10b627bb0e4cc0",
-    "semantic_hash": ""
-  },
-  ".agents/skills/sentry/LICENSE.txt": {
-    "mtime": 1787499600.7003863,
-    "ast_hash": "0bfdc0ac8ba46ed583d8fccc1e347dff",
-    "semantic_hash": ""
-  },
-  ".agents/skills/sentry/SKILL.md": {
-    "mtime": 1787499600.7003863,
-    "ast_hash": "c024527dda716ef302bc7186a9a4a42b",
-    "semantic_hash": ""
-  },
-  ".agents/skills/sentry/agents/openai.yaml": {
-    "mtime": 1787499600.7003863,
-    "ast_hash": "80eb92b1da443f684413c2221e8ba878",
-    "semantic_hash": ""
-  },
-  ".agents/skills/sentry/assets/sentry-small.svg": {
-    "mtime": 1787499600.7013862,
-    "ast_hash": "c1b06c315feee11ef45e25c9b2722aa1",
-    "semantic_hash": ""
-  },
-  ".agents/skills/sentry/assets/sentry.png": {
-    "mtime": 1787499600.7013862,
-    "ast_hash": "a55dd37038fb4d19d3d46bce626da40d",
     "semantic_hash": ""
   },
   "src/common/observability/error-reporter.spec.ts": {
