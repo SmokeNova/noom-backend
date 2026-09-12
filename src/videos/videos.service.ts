@@ -7,6 +7,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { and, eq, ilike, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
 import { generateSlug, generateVideoId } from '../common/ids';
@@ -47,6 +48,7 @@ export class VideosService {
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly governor: StorageGovernorService,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
   /**
@@ -91,7 +93,7 @@ export class VideosService {
       if (profile.videoCount >= QUOTAS.maxVideosPerUser) {
         throw new ForbiddenException({
           error: 'quota_videos_exceeded',
-          message: `You have reached the limit of ${QUOTAS.maxVideosPerUser} videos. Delete one to record another.`,
+          message: `You have reached the limit of ${QUOTAS.maxVideosPerUser} recordings. Delete one to record another.`,
         });
       }
 
@@ -399,7 +401,7 @@ export class VideosService {
        * turns `GET /videos/:id` into an oracle for enumerating other people's
        * videos — the reason slugs are random in the first place (§15.1).
        */
-      throw new NotFoundException({ error: 'video_not_found', message: 'Video not found.' });
+      throw new NotFoundException({ error: 'video_not_found', message: 'Recording not found.' });
     }
     return row;
   }
@@ -431,9 +433,12 @@ export class VideosService {
     try {
       await this.storage.abortMultipart(row.storageKey, row.uploadId);
     } catch (error) {
-      this.logger.warn(
-        `Could not abort multipart ${row.uploadId} for ${row.id}: ${String(error)} — leaving it to the sweeper`,
-      );
+      this.errors.capture(error, {
+        feature: 'videos',
+        operation: 'abort_dangling_upload',
+        level: 'warning',
+        resourceId: row.id,
+      });
     }
   }
 }

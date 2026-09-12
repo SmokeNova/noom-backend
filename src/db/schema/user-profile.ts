@@ -55,16 +55,14 @@ export const userProfile = pgTable('user_profile', {
    *
    * A *default*, not a permission: it decides whether the save step extracts
    * audio and asks for a transcript on its own, and the owner can still
-   * generate or delete one by hand on any video afterwards. Collected by the
-   * last onboarding step and changeable in Settings.
+   * generate one by hand on any recording afterwards. Collected by the last
+   * onboarding step when AI is available and changeable in Settings.
    *
-   * Defaults to **true** because the feature costs the user nothing — the API
-   * key is the project's, the free tier absorbs it, and the transcript is the
-   * reason most people would want the search box to work. The opposite default
-   * would leave the library's best feature switched off for everyone who never
-   * opened Settings.
+   * Defaults to **false** because a deployment without AI skips that onboarding
+   * question entirely. A new account must not silently opt into a limited
+   * generation merely because a provider is configured later.
    */
-  transcriptsEnabled: boolean('transcripts_enabled').notNull().default(true),
+  transcriptsEnabled: boolean('transcripts_enabled').notNull().default(false),
 
   /**
    * Null until the user finishes onboarding. A timestamp rather than a boolean

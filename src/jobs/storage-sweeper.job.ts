@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { and, eq, isNotNull, lt, ne, sql } from 'drizzle-orm';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { userProfile, videos } from '../db/schema';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import { StorageGovernorService } from '../governor/storage-governor.service';
 import { STORAGE_PROVIDER } from '../storage/storage.constants';
 import type { StorageProvider } from '../storage/storage.port';
@@ -47,6 +48,7 @@ export class StorageSweeperJob {
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly governor: StorageGovernorService,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
   @Cron(CronExpression.EVERY_6_HOURS, { name: 'storage-sweep' })
@@ -63,7 +65,7 @@ export class StorageSweeperJob {
       );
     } catch (error) {
       // A throw here would take down the scheduler's next run with it.
-      this.logger.error('Storage sweep failed', error instanceof Error ? error.stack : error);
+      this.errors.capture(error, { feature: 'storage', operation: 'sweep' });
     }
   }
 
@@ -85,11 +87,14 @@ export class StorageSweeperJob {
     for (const { videoId } of expired) {
       const [row] = await this.db.select().from(videos).where(eq(videos.id, videoId)).limit(1);
       if (row?.uploadId) {
-        await this.storage
-          .abortMultipart(row.storageKey, row.uploadId)
-          .catch((error: unknown) =>
-            this.logger.warn(`Abort failed for ${videoId}: ${String(error)}`),
-          );
+        await this.storage.abortMultipart(row.storageKey, row.uploadId).catch((error: unknown) => {
+          this.errors.capture(error, {
+            feature: 'storage',
+            operation: 'abort_expired_upload',
+            level: 'warning',
+            resourceId: videoId,
+          });
+        });
       }
       await this.governor.release(videoId);
       await this.db
@@ -123,7 +128,12 @@ export class StorageSweeperJob {
       try {
         await this.storage.abortMultipart(row.storageKey, row.uploadId);
       } catch (error) {
-        this.logger.warn(`Abort failed for ${row.id}: ${String(error)}`);
+        this.errors.capture(error, {
+          feature: 'storage',
+          operation: 'abort_abandoned_upload',
+          level: 'warning',
+          resourceId: row.id,
+        });
         continue;
       }
       await this.governor.release(row.id);
@@ -165,7 +175,12 @@ export class StorageSweeperJob {
         await this.storage.delete(row.storageKey);
         if (row.thumbnailKey) await this.storage.delete(row.thumbnailKey);
       } catch (error) {
-        this.logger.warn(`Purge failed for ${row.id}: ${String(error)}`);
+        this.errors.capture(error, {
+          feature: 'storage',
+          operation: 'purge_recording',
+          level: 'warning',
+          resourceId: row.id,
+        });
         continue;
       }
       /**
@@ -228,7 +243,11 @@ export class StorageSweeperJob {
       try {
         await this.storage.delete(object.key);
       } catch (error) {
-        this.logger.warn(`Orphaned avatar delete failed for ${object.key}: ${String(error)}`);
+        this.errors.capture(error, {
+          feature: 'storage',
+          operation: 'purge_orphaned_avatar',
+          level: 'warning',
+        });
         continue;
       }
       removed += 1;

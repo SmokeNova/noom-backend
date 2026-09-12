@@ -151,7 +151,8 @@ export const envSchema = z.object({
   /** Salt for the daily-rotating IP hash on view rows — never store raw IPs. */
   IP_HASH_SALT: z.string().min(16).optional(),
   SENTRY_DSN: z.string().url().optional(),
-  SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0.1),
+  SENTRY_RELEASE: z.string().min(1).optional(),
+  SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0.05),
   RETENTION_DAYS: z.coerce.number().int().positive().default(30),
 });
 

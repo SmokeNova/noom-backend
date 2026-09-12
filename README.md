@@ -1,15 +1,15 @@
 # Noom API
 
 The NestJS backend for Noom, a focused Loom-style portfolio project. It owns authentication,
-video metadata, direct-to-object-storage upload coordination, simple public/private sharing,
+recording metadata, direct-to-object-storage upload coordination, simple private/link sharing,
 transcripts, view analytics, quotas, and operational storage safeguards.
 
-Noom intentionally has two video visibility states:
+Noom intentionally has two recording visibility states:
 
-- `private` — only the owner can read or play the video;
+- `private` — only the owner can read or play the recording;
 - `link` — anyone holding the unlisted slug can read and play it.
 
-Folders, comments, per-email grants, video passwords, and expiring share links are deliberately
+Folders, comments, per-email grants, recording passwords, and expiring share links are deliberately
 outside the project scope. Account passwords remain protected with Argon2id through Better Auth.
 
 ## Stack
@@ -20,7 +20,7 @@ outside the project scope. Account passwords remain protected with Argon2id thro
 - Argon2id password hashing
 - S3-compatible object storage with multipart signed uploads
 - Google Gemini for optional transcripts, chapters, summaries, and title suggestions
-- Vitest, Supertest, and Testcontainers
+- Vitest, Supertest, and optional real-Postgres integration tests
 - Sentry for optional production error reporting
 
 ## Request architecture
@@ -31,7 +31,7 @@ first-party and lets the API reject requests that bypass the frontend proxy.
 
 Large recording bytes also avoid both application servers:
 
-1. the authenticated frontend creates a video draft;
+1. the authenticated frontend creates a recording draft;
 2. this API reserves global storage budget and returns multipart signed URLs;
 3. the browser uploads parts directly to the bucket;
 4. the API verifies the stored object and commits the upload;
@@ -52,14 +52,14 @@ All authenticated routes require the session resolved by Better Auth.
 | Library    | `GET /videos`, `POST /videos`, `GET/PATCH/DELETE /videos/:id`                    |
 | Upload     | `/videos/:id/upload/*`, `/videos/:id/thumbnail-url`                              |
 | Sharing    | `GET /watch/:slug`, playback, download, transcript, and view-session routes      |
-| AI         | owner transcript generation/deletion and AI-title decision routes                |
+| AI         | owner transcript generation and AI-title decision routes                         |
 | Analytics  | `GET /videos/:id/analytics` and view heartbeats                                  |
 | Operations | health checks and operator-only storage state/kill-switch routes                 |
 
 The public access guard has one intentionally small rule set:
 
 - an owner can access either visibility;
-- an anonymous or signed-in viewer can access a ready `link` video;
+- an anonymous or signed-in viewer can access a ready `link` recording;
 - every other public read returns the same not-found response.
 
 This avoids exposing whether a guessed private slug exists.
@@ -69,18 +69,33 @@ This avoids exposing whether a guessed private slug exists.
 Onboarding persists two settings on `user_profile`:
 
 - `default_visibility` (`private` or `link`);
-- `transcripts_enabled`.
+- `transcripts_enabled`, which defaults to `false` for new accounts.
+
+When no AI provider is configured, onboarding skips the transcript step and persists that default
+as off. The recording and sharing product remains fully usable.
 
 `POST /videos` consumes the visibility default. The frontend uses the transcript preference after
 upload when deciding whether to submit extracted audio. Both settings are also editable through
 `PATCH /me/preferences` and therefore follow the account across devices.
 
+## Error reporting
+
+Sentry is optional and only sends events in production when `SENTRY_DSN` is set. Unhandled request
+failures are reported once at the global exception filter; caught background-job, storage-cleanup,
+profile-media, and transcript-provider failures use the shared `ErrorReporter`. Expected 4xx
+refusals, named capacity/kill-switch responses, and ordinary health-probe failures are not sent.
+
+Telemetry never includes request bodies, cookies, authorization headers, email addresses,
+recording titles/descriptions, transcript content, signed URLs, or storage keys. `SENTRY_RELEASE`
+is optional and performance tracing defaults to a 5% sample through
+`SENTRY_TRACES_SAMPLE_RATE=0.05`.
+
 ## Quotas and storage safety
 
 The portfolio deployment is intentionally bounded:
 
-- 10 videos per user;
-- 5 minutes per video;
+- 10 recordings per user;
+- 5 minutes per recording;
 - 150 MiB maximum object size;
 - 10 transcript generations per user;
 - 8 GiB global storage budget by default.
@@ -138,9 +153,9 @@ npm test
 npm run build
 ```
 
-Database integration tests use Testcontainers when Docker is available. The end-to-end suite
-boots the real Nest application with controlled test adapters and verifies auth, onboarding,
-sharing, removed-route behavior, video CRUD, uploads, transcripts, and analytics.
+Database integration tests use an isolated schema on `TEST_DATABASE_URL` and skip when it is unset.
+The end-to-end suite boots the real Nest application with controlled test adapters and verifies
+auth, onboarding, sharing, removed-route behavior, video CRUD, uploads, transcripts, and analytics.
 
 ## Operational notes
 

@@ -241,9 +241,19 @@ describe('AllExceptionsFilter', () => {
 
       filter.catch(boom, host);
 
-      expect(captureException).toHaveBeenCalledWith(boom, {
-        tags: { requestId: 'req-abc-123' },
-      });
+      expect(captureException).toHaveBeenCalledWith(
+        boom,
+        expect.objectContaining({
+          tags: { feature: 'http', operation: 'request', code: 'internal_error' },
+          contexts: {
+            failure: expect.objectContaining({
+              requestId: 'req-abc-123',
+              status: 500,
+              route: 'POST /videos',
+            }),
+          },
+        }),
+      );
     });
 
     it('does not report an ordinary refusal', () => {
@@ -252,6 +262,8 @@ describe('AllExceptionsFilter', () => {
         new BadRequestException('title is required'),
         new ForbiddenException({ error: 'download_disabled', message: 'Download disabled.' }),
         new HttpException({ statusCode: 429, error: 'rate_limited' }, 429),
+        new HttpException({ statusCode: 503, error: 'ai_disabled' }, 503),
+        new HttpException({ statusCode: 507, error: 'storage_full' }, 507),
       ]) {
         filter.catch(exception, hostFor().host);
       }

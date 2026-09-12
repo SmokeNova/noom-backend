@@ -24,7 +24,12 @@ import { UsersModule } from './users/users.module';
 import { VideosModule } from './videos/videos.module';
 import { ViewsModule } from './views/views.module';
 
-/** Feature modules sit on top of the infrastructure modules they depend on. */
+/**
+ * Infrastructure is listed before the feature modules that use it so this
+ * composition root reads in architectural order. Nest enforces the real edges
+ * through each module's own `imports`; this ordering is for maintainers, not a
+ * substitute for declaring a dependency.
+ */
 @Module({
   imports: [
     /**

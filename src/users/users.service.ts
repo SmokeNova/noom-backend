@@ -1,8 +1,9 @@
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { TRANSCRIPTION_PROVIDER, type TranscriptionProvider } from '../ai/ai.port';
 import type { SessionUser } from '../auth/auth.service';
+import { ErrorReporter } from '../common/observability/error-reporter';
 import { AVATAR, QUOTAS } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { APP_STATE_ID, appState, userProfile } from '../db/schema';
@@ -101,13 +102,12 @@ export interface MeResponse {
 
 @Injectable()
 export class UsersService {
-  private readonly logger = new Logger(UsersService.name);
-
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(TRANSCRIPTION_PROVIDER) private readonly ai: TranscriptionProvider,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly governor: StorageGovernorService,
+    private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
   async getMe(user: SessionUser): Promise<MeResponse> {
@@ -122,6 +122,10 @@ export class UsersService {
   /**
    * Marks onboarding finished and stores what it collected.
    *
+   * Display name is intentionally absent here: Better Auth collected the name
+   * at signup, `ensureUserProfile` used it to seed this row, and later edits go
+   * through `PATCH /me/profile`. Onboarding now owns preferences only.
+   *
    * `onboardingCompletedAt` is only stamped once: re-running the flow updates
    * the answers without rewriting the date, so it keeps meaning "when this
    * account first got through" rather than "when these fields last changed".
@@ -133,7 +137,9 @@ export class UsersService {
       .update(userProfile)
       .set({
         defaultVisibility: input.defaultVisibility,
-        transcriptsEnabled: input.transcriptsEnabled,
+        // The no-AI deployment has no transcript step. Keep that path opt-out
+        // even if an older client submits a stale `true` value.
+        transcriptsEnabled: this.ai.enabled ? input.transcriptsEnabled : false,
         onboardingCompletedAt: existing.onboardingCompletedAt ?? new Date(),
       })
       .where(eq(userProfile.userId, user.id))
@@ -316,7 +322,11 @@ export class UsersService {
     try {
       await this.storage.delete(key);
     } catch (error) {
-      this.logger.warn(`Could not delete the previous avatar ${key}: ${String(error)}`);
+      this.errors.capture(error, {
+        feature: 'profile',
+        operation: 'delete_previous_avatar',
+        level: 'warning',
+      });
       return;
     }
     await this.governor.recordDeletion(bytes);
@@ -372,7 +382,11 @@ export class UsersService {
     try {
       return await this.storage.signGetUrl(key, AVATAR.getUrlTtlSec);
     } catch (error) {
-      this.logger.warn(`Could not sign avatar ${key}: ${String(error)}`);
+      this.errors.capture(error, {
+        feature: 'profile',
+        operation: 'sign_avatar',
+        level: 'warning',
+      });
       return null;
     }
   }
@@ -402,7 +416,11 @@ export class UsersService {
       .limit(1);
 
     if (!state) {
-      this.logger.warn('app_state has no row — reporting uploads as enabled (see migration 0001)');
+      this.errors.captureMessage('The application storage state row is missing', {
+        feature: 'storage',
+        operation: 'read_upload_state',
+        level: 'warning',
+      });
       return true;
     }
 

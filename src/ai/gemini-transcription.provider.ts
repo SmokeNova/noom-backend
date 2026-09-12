@@ -160,8 +160,10 @@ export class GeminiTranscriptionProvider implements TranscriptionProvider {
     }
 
     if (!response.ok) {
-      const detail = await response.text().catch(() => '');
-      this.logger.error(`Gemini responded ${response.status}: ${detail.slice(0, 500)}`);
+      // Provider bodies can quote request data or credentials. The status is
+      // enough to distinguish capacity, configuration, and upstream outages;
+      // the body never belongs in application logs or telemetry.
+      this.logger.error(`Gemini request failed with status ${response.status}`);
       /**
        * 413 is the one status that is the caller's fault rather than ours: the
        * audio was bigger than the endpoint accepts. Everything else — 429 over
@@ -171,7 +173,7 @@ export class GeminiTranscriptionProvider implements TranscriptionProvider {
        */
       throw new TranscriptionError(
         response.status === 413 ? 'too_large' : 'provider_error',
-        'The model could not process this recording.',
+        `The model request failed with status ${response.status}.`,
       );
     }
 

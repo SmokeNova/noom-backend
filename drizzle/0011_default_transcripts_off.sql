@@ -1,0 +1,1 @@
+ALTER TABLE "user_profile" ALTER COLUMN "transcripts_enabled" SET DEFAULT false;

@@ -78,6 +78,13 @@
       "when": 1787265777091,
       "tag": "0010_simplify_product_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1787481929224,
+      "tag": "0011_default_transcripts_off",
+      "breakpoints": true
     }
   ]
 }
