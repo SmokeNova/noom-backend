@@ -339,8 +339,8 @@ describe('Noom API (e2e)', () => {
       durationMs: 42_000,
       sizeBytes: 12 * 1024 * 1024,
       mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      width: 1920,
-      height: 1080,
+      width: 1280,
+      height: 720,
       recordingMode: 'screen',
     };
 
@@ -368,6 +368,15 @@ describe('Noom API (e2e)', () => {
       await post('/videos')
         .send({ ...validDraft, durationMs: 301_000 })
         .expect(400);
+    });
+
+    it('rejects a draft declaring dimensions beyond the 720p ceiling', async () => {
+      for (const dimensions of [{ width: 1281 }, { height: 721 }]) {
+        getSession.mockResolvedValueOnce({ user: SESSION_USER });
+        await post('/videos')
+          .send({ ...validDraft, ...dimensions })
+          .expect(400);
+      }
     });
 
     /**
@@ -468,8 +477,8 @@ describe('Noom API (e2e)', () => {
       mimeType: 'video/mp4',
       sizeBytes: 1024,
       durationMs: 42_000,
-      width: 1920,
-      height: 1080,
+      width: 1280,
+      height: 720,
       recordingMode: 'screen',
       hasAudio: true,
       transcriptStatus: 'none',

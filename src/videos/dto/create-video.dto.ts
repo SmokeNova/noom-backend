@@ -1,6 +1,6 @@
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
-import { QUOTAS } from '../../common/constants/quotas';
+import { QUOTAS, RECORDING } from '../../common/constants/quotas';
 
 /**
  * What the browser declares about a recording it has already finalized (§4.3
@@ -42,8 +42,21 @@ export const createVideoSchema = z
 
     // Present for every real recording; optional because a track that reports no
     // settings should not cost the user their upload.
-    width: z.number().int().positive().max(10_000).optional(),
-    height: z.number().int().positive().max(10_000).optional(),
+    width: z
+      .number()
+      .int()
+      .positive()
+      .max(RECORDING.video.width, `A recording may not exceed ${RECORDING.video.width} pixels wide`)
+      .optional(),
+    height: z
+      .number()
+      .int()
+      .positive()
+      .max(
+        RECORDING.video.height,
+        `A recording may not exceed ${RECORDING.video.height} pixels tall`,
+      )
+      .optional(),
 
     /** What the browser's own picker resolved to — never what we asked for. */
     recordingMode: z.enum(['screen', 'window', 'tab']).optional(),
