@@ -6,6 +6,7 @@ import type { Database } from '../db/database.module';
 import * as schema from '../db/schema';
 import { ensureUserProfile } from '../users/user-profile.repository';
 import { AUTH_BASE_PATH } from './auth.constants';
+import { AuthEmailSender } from './auth-email';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword, verifyPassword } from './password';
 
 export type Auth = ReturnType<typeof createAuth>;
@@ -33,7 +34,7 @@ export type AuthEnv = Pick<Env, 'NODE_ENV' | 'BETTER_AUTH_SECRET' | 'PUBLIC_ORIG
  * keep the parts that are easy to get wrong and control the part we care about.
  * The web app also gets `better-auth/react` for free.
  */
-export function createAuth(db: Database, env: AuthEnv) {
+export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSender) {
   return betterAuth({
     database: drizzleAdapter(db, {
       provider: 'pg',
@@ -67,18 +68,7 @@ export function createAuth(db: Database, env: AuthEnv) {
     emailAndPassword: {
       enabled: true,
       disableSignUp: false,
-
-      /**
-       * We cannot send mail: there is no domain and no transactional email
-       * provider, so a verification link would never arrive and every sign-up
-       * would dead-end at an unverified account (§7.2.1).
-       *
-       * The cost is honest and worth stating: an address is not proven to
-       * belong to whoever typed it. Nothing in Noom emails other people or
-       * trusts `user.email` as an identity claim, so the blast radius is a
-       * junk account. Flip this to `true` the day an email provider exists.
-       */
-      requireEmailVerification: false,
+      requireEmailVerification: true,
 
       minPasswordLength: PASSWORD_MIN_LENGTH,
       maxPasswordLength: PASSWORD_MAX_LENGTH,
@@ -92,17 +82,25 @@ export function createAuth(db: Database, env: AuthEnv) {
        */
       password: { hash: hashPassword, verify: verifyPassword },
 
-      // Straight from sign-up into a session; the alternative is a pointless
-      // second round trip given there is no verification step to wait on.
-      autoSignIn: true,
-
-      /**
-       * No `sendResetPassword`, for the same reason verification is off: with
-       * no way to deliver the token, "forgot password" cannot work. Better Auth
-       * returns an error from the reset endpoints rather than pretending. The
-       * web app should not show a "forgot password?" link yet.
-       */
+      autoSignIn: false,
+      sendResetPassword: ({ user, url }) => {
+        void emailSender.send('password_reset', user.email, url).catch((error: unknown) => {
+          reportError(error, { feature: 'auth', operation: 'send_password_reset' });
+        });
+        return Promise.resolve();
+      },
       revokeSessionsOnPasswordReset: true,
+    },
+
+    emailVerification: {
+      sendOnSignUp: true,
+      expiresIn: 3600,
+      sendVerificationEmail: ({ user, url }) => {
+        void emailSender.send('verification', user.email, url).catch((error: unknown) => {
+          reportError(error, { feature: 'auth', operation: 'send_verification' });
+        });
+        return Promise.resolve();
+      },
     },
 
     /**

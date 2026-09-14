@@ -8,11 +8,9 @@ import type { Env } from '../config/env.schema';
 /**
  * Guards the operator-only routes under `/system`.
  *
- * **User ids, not email addresses.** Email verification is off — there is no
- * domain, so no transactional mail can be sent (§7.2.1) — which makes
- * `user.email` self-asserted. Authorising on a self-asserted field would let
- * anyone claim the operator's address at sign-up and take the kill switch with
- * it. A `user.id` is issued by us and cannot be chosen.
+ * **User ids, not email addresses.** Existing accounts may still be unverified,
+ * and an address can change later. A `user.id` is issued by us and cannot be
+ * chosen at sign-up.
  *
  * Unset means nobody, and that is the right default: the routes are an
  * operational convenience, while the controls that keep the project free —

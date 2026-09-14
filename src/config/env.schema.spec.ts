@@ -19,6 +19,8 @@ const prodExtras = {
   PUBLIC_ORIGIN: 'https://noom-web.vercel.app',
   PROXY_SHARED_SECRET: 'p'.repeat(16),
   IP_HASH_SALT: 's'.repeat(16),
+  AUTH_EMAIL_MODE: 'resend',
+  RESEND_API_KEY: 're_test',
 };
 
 describe('validateEnv', () => {
@@ -32,6 +34,7 @@ describe('validateEnv', () => {
     expect(env.S3_BUCKET).toBe('noom-media');
     expect(env.S3_FORCE_PATH_STYLE).toBe(false);
     expect(env.RETENTION_DAYS).toBe(30);
+    expect(env.AUTH_EMAIL_MODE).toBe('console');
   });
 
   it('defaults the storage budget to 8 GiB, below the 10 GB free tier', () => {
@@ -105,6 +108,15 @@ describe('validateEnv', () => {
       const partial = { ...base, ...prodExtras } as Record<string, unknown>;
       delete partial[key];
       expect(() => validateEnv(partial)).toThrow(new RegExp(key));
+    });
+
+    it('requires Resend and its API key in production', () => {
+      expect(() => validateEnv({ ...base, ...prodExtras, AUTH_EMAIL_MODE: 'console' })).toThrow(
+        /AUTH_EMAIL_MODE/,
+      );
+      expect(() => validateEnv({ ...base, ...prodExtras, RESEND_API_KEY: '' })).toThrow(
+        /RESEND_API_KEY/,
+      );
     });
 
     /**

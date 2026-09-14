@@ -62,6 +62,10 @@ export const envSchema = z.object({
    * See IMPLEMENTATION_PLAN §2.4.2.
    */
   PUBLIC_ORIGIN: z.string().url(),
+  /** Console links are for local development only; production must send through Resend. */
+  AUTH_EMAIL_MODE: z.enum(['console', 'resend']).default('console'),
+  RESEND_API_KEY: z.string().optional(),
+  AUTH_EMAIL_FROM: z.email().default('no-reply@noom.maazimran.dev'),
   // The path this API serves auth on is not configurable: Better Auth's router,
   // the controller's route prefix and the body-parser skip must all agree, and
   // two of the three are code. It lives in `AUTH_BASE_PATH` (§7.1).
@@ -95,9 +99,8 @@ export const envSchema = z.object({
    * Comma-separated `user.id` values allowed to read `/system/storage` and flip
    * the upload kill switch by hand (§2.6.4 step 6).
    *
-   * Ids and not email addresses: verification is off, so `user.email` is
-   * self-asserted (§7.2.1) and authorising on it would let anyone claim the
-   * operator's address at sign-up. Unset means nobody, which is the correct
+   * Ids and not email addresses: legacy accounts may still be unverified, and
+   * account email is mutable. Unset means nobody, which is the correct
    * default — every control that actually protects the free tier works with no
    * operator configured.
    */
@@ -187,6 +190,16 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     throw new Error(
       'Invalid environment:\n  - STORAGE_WARN_RATIO must be <= STORAGE_TRIP_RATIO ' +
         '(warning has to fire before the kill switch, not after)',
+    );
+  }
+
+  if (env.NODE_ENV === 'production' && env.AUTH_EMAIL_MODE !== 'resend') {
+    throw new Error('Invalid environment:\n  - AUTH_EMAIL_MODE: must be resend in production');
+  }
+
+  if (env.AUTH_EMAIL_MODE === 'resend' && !env.RESEND_API_KEY?.trim()) {
+    throw new Error(
+      'Invalid environment:\n  - RESEND_API_KEY: required when AUTH_EMAIL_MODE=resend',
     );
   }
 

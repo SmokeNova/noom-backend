@@ -68,6 +68,12 @@ services:
       # The origin the BROWSER uses — the Vercel web app, not this service.
       - key: PUBLIC_ORIGIN
         sync: false
+      - key: AUTH_EMAIL_MODE
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false
+      - key: AUTH_EMAIL_FROM
+        value: no-reply@noom.maazimran.dev
 
       # ── Optional ─────────────────────────────────────────────────────────
       # Nothing for rate limiting: it runs in this process (§14.2), which is

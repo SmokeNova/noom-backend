@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { fakeDatabase, payloadOf, queryResult } from '../../test/fake-db';
 import type { Database } from '../db/database.module';
-import { type AuthEnv, createAuth } from './auth.config';
+import { type AuthEnv, createAuth as createConfiguredAuth } from './auth.config';
+import type { AuthEmailSender } from './auth-email';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword } from './password';
 
 /**
@@ -15,6 +16,16 @@ const env: AuthEnv = {
   BETTER_AUTH_SECRET: 'a'.repeat(32),
   PUBLIC_ORIGIN: 'http://localhost:3000',
 };
+
+const sentEmails: Array<{ kind: string; recipient: string; url: string }> = [];
+const emailSender = {
+  send: (kind: string, recipient: string, url: string) => {
+    sentEmails.push({ kind, recipient, url });
+    return Promise.resolve();
+  },
+} as AuthEmailSender;
+const createAuth = (database: Database, authEnv: AuthEnv) =>
+  createConfiguredAuth(database, authEnv, emailSender);
 
 describe('createAuth', () => {
   it('enables email + password sign-in and sign-up', () => {
@@ -64,17 +75,27 @@ describe('createAuth', () => {
     expect(options.emailAndPassword?.maxPasswordLength).toBe(PASSWORD_MAX_LENGTH);
   });
 
-  /**
-   * Both are off because there is no way to deliver an email. If someone adds a
-   * provider later they should turn these on together — this test failing is
-   * the reminder to also revisit `sendResetPassword`.
-   */
-  it('leaves email verification and password reset switched off while there is no mailer', () => {
+  /** Signup creates no session until the recipient verifies the address. */
+  it('requires verification and provides both transactional email callbacks', async () => {
     const { options } = createAuth(db, env);
-    const emailAndPassword = options.emailAndPassword as Record<string, unknown>;
-
-    expect(options.emailAndPassword.requireEmailVerification).toBe(false);
-    expect(emailAndPassword.sendResetPassword).toBeUndefined();
+    expect(options.emailAndPassword.requireEmailVerification).toBe(true);
+    expect(options.emailAndPassword.autoSignIn).toBe(false);
+    expect(options.emailVerification.sendOnSignUp).toBe(true);
+    const user = { email: 'maya@example.com' } as never;
+    await options.emailVerification.sendVerificationEmail({
+      user,
+      url: 'https://example.com/verify',
+      token: 'token',
+    });
+    await options.emailAndPassword.sendResetPassword({
+      user,
+      url: 'https://example.com/reset',
+      token: 'token',
+    });
+    expect(sentEmails).toEqual([
+      { kind: 'verification', recipient: 'maya@example.com', url: 'https://example.com/verify' },
+      { kind: 'password_reset', recipient: 'maya@example.com', url: 'https://example.com/reset' },
+    ]);
   });
 
   it('trusts only the public web origin', () => {
@@ -94,6 +115,12 @@ describe('createAuth', () => {
 
     expect(options.basePath).toBe('/auth');
     expect(options.basePath).not.toBe('/api/auth');
+  });
+
+  it('generates email links on the backend auth path for the sender to rewrite', async () => {
+    const auth = createAuth(db, env);
+    const context = await auth.$context;
+    expect(context.baseURL).toBe('http://localhost:3000/auth');
   });
 
   /**

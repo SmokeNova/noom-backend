@@ -131,6 +131,22 @@ npm run start:dev
 
 The API listens on `http://localhost:4000` by default. The web frontend normally owns port 3000.
 
+### Authentication email
+
+No domain setup is needed for a local flow test. With `AUTH_EMAIL_MODE=console`, sign-up and reset
+links appear in the API terminal; open them on the same computer while the frontend is running at
+`PUBLIC_ORIGIN`. These one-time links must never be copied into shared logs.
+
+For real delivery, add `noom.maazimran.dev` as a sending domain in Resend. In the DNS provider for
+`maazimran.dev`, add the exact DKIM TXT, SPF TXT, and return-path MX records displayed by Resend.
+If Name.com hosts DNS, its Host fields are relative to `maazimran.dev` (for example,
+`resend._domainkey.noom` and `send.noom`); use the values and priority from the Resend dashboard.
+Once Resend reports the domain verified, set `AUTH_EMAIL_MODE=resend` and `RESEND_API_KEY` locally.
+The sender address defaults to `no-reply@noom.maazimran.dev`; the API key stays only in the backend.
+
+Accounts created before verification was enabled have `emailVerified=false`. Those users must
+request a verification link before their next sign-in. Password resets do not bypass verification.
+
 ## Database migrations
 
 Drizzle schema modules live in `src/db/schema`; committed SQL lives in `drizzle`.
@@ -159,8 +175,10 @@ auth, onboarding, sharing, removed-route behavior, video CRUD, uploads, transcri
 
 ## Operational notes
 
-- Email verification and password reset are disabled because this portfolio deployment has no
-  transactional email provider. The UI does not advertise either flow.
+- Email verification and password reset use Better Auth and Resend. Local development defaults to
+  `AUTH_EMAIL_MODE=console`, which prints one-time links in the API terminal; production requires
+  `AUTH_EMAIL_MODE=resend`, `RESEND_API_KEY`, and a verified sender domain. Configure
+  `PUBLIC_ORIGIN` to the browser-facing web origin so emailed links use its `/api/auth` proxy.
 - Rate limits are in-process and assume the free deployment runs one API instance. Moving to more
   than one instance requires a shared limiter.
 - Anonymous analytics use a stable httpOnly viewer cookie and a rotating salted IP hash; raw IPs
