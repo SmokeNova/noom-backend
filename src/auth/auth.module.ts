@@ -28,7 +28,6 @@ import { OptionalAuthGuard } from './guards/optional-auth.guard';
           NODE_ENV: config.get('NODE_ENV', { infer: true }),
           BETTER_AUTH_SECRET: config.get('BETTER_AUTH_SECRET', { infer: true }),
           PUBLIC_ORIGIN: config.get('PUBLIC_ORIGIN', { infer: true }),
-          AUTH_EMAIL_MODE: config.get('AUTH_EMAIL_MODE', { infer: true }),
           RESEND_API_KEY: config.get('RESEND_API_KEY', { infer: true }),
           AUTH_EMAIL_FROM: config.get('AUTH_EMAIL_FROM', { infer: true }),
         };

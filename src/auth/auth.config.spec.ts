@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fakeDatabase, payloadOf, queryResult } from '../../test/fake-db';
 import type { Database } from '../db/database.module';
-import { type AuthEnv, createAuth as createConfiguredAuth } from './auth.config';
+import { EMAIL_OTP_POLICY, type AuthEnv, createAuth as createConfiguredAuth } from './auth.config';
 import type { AuthEmailSender } from './auth-email';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword } from './password';
 
@@ -17,10 +17,14 @@ const env: AuthEnv = {
   PUBLIC_ORIGIN: 'http://localhost:3000',
 };
 
-const sentEmails: Array<{ kind: string; recipient: string; url: string }> = [];
+const sentEmails: Array<{ kind: string; recipient: string; value: string }> = [];
 const emailSender = {
-  send: (kind: string, recipient: string, url: string) => {
-    sentEmails.push({ kind, recipient, url });
+  sendVerificationOtp: (recipient: string, otp: string) => {
+    sentEmails.push({ kind: 'verification_otp', recipient, value: otp });
+    return Promise.resolve();
+  },
+  sendPasswordReset: (recipient: string, url: string) => {
+    sentEmails.push({ kind: 'password_reset', recipient, value: url });
     return Promise.resolve();
   },
 } as AuthEmailSender;
@@ -40,6 +44,8 @@ describe('createAuth', () => {
 
     expect(api.signUpEmail).toBeTypeOf('function');
     expect(api.signInEmail).toBeTypeOf('function');
+    expect(api.sendVerificationOTP).toBeTypeOf('function');
+    expect(api.verifyEmailOTP).toBeTypeOf('function');
   });
 
   /**
@@ -76,25 +82,36 @@ describe('createAuth', () => {
   });
 
   /** Signup creates no session until the recipient verifies the address. */
-  it('requires verification and provides both transactional email callbacks', async () => {
+  it('requires verification and keeps OTP verification from creating a session', () => {
     const { options } = createAuth(db, env);
     expect(options.emailAndPassword.requireEmailVerification).toBe(true);
     expect(options.emailAndPassword.autoSignIn).toBe(false);
     expect(options.emailVerification.sendOnSignUp).toBe(true);
-    const user = { email: 'maya@example.com' } as never;
-    await options.emailVerification.sendVerificationEmail({
-      user,
-      url: 'https://example.com/verify',
-      token: 'token',
+    expect(options.emailVerification.sendOnSignIn).toBe(true);
+    expect(options.emailVerification.autoSignInAfterVerification).toBe(false);
+    expect(options.plugins?.map((plugin) => plugin.id)).toContain('email-otp');
+    expect(EMAIL_OTP_POLICY).toEqual({
+      length: 6,
+      expiresInSec: 300,
+      allowedAttempts: 5,
+      resendWindowSec: 60,
+      resendMax: 3,
     });
+  });
+
+  it('uses a 30-minute link and revokes sessions for password reset', async () => {
+    sentEmails.length = 0;
+    const { options } = createAuth(db, env);
+    expect(options.emailAndPassword.resetPasswordTokenExpiresIn).toBe(1800);
+    expect(options.emailAndPassword.revokeSessionsOnPasswordReset).toBe(true);
+    const user = { email: 'maya@example.com' } as never;
     await options.emailAndPassword.sendResetPassword({
       user,
       url: 'https://example.com/reset',
       token: 'token',
     });
     expect(sentEmails).toEqual([
-      { kind: 'verification', recipient: 'maya@example.com', url: 'https://example.com/verify' },
-      { kind: 'password_reset', recipient: 'maya@example.com', url: 'https://example.com/reset' },
+      { kind: 'password_reset', recipient: 'maya@example.com', value: 'https://example.com/reset' },
     ]);
   });
 

@@ -3,13 +3,21 @@ import { RateLimitService } from '../ratelimit/ratelimit.service';
 import { AuthEmailSender, type AuthEmailEnv, publicAuthUrl } from './auth-email';
 
 const env: AuthEmailEnv = {
-  NODE_ENV: 'test',
   PUBLIC_ORIGIN: 'http://localhost:3000',
   BETTER_AUTH_SECRET: 'a'.repeat(32),
-  AUTH_EMAIL_MODE: 'resend',
   RESEND_API_KEY: 're_test',
   AUTH_EMAIL_FROM: 'no-reply@noom.maazimran.dev',
 };
+
+function emailClient() {
+  return {
+    send: vi.fn().mockResolvedValue({
+      data: { id: 'email_1' },
+      error: null,
+      headers: null,
+    }),
+  };
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -17,59 +25,94 @@ describe('publicAuthUrl', () => {
   it('routes Better Auth links through the browser-facing API proxy', () => {
     expect(
       publicAuthUrl(
-        'http://localhost:3000/auth/verify-email?token=secret&callbackURL=%2Femail-verified',
+        'http://localhost:3000/auth/reset-password/secret?callbackURL=%2Freset-password',
         env.PUBLIC_ORIGIN,
       ),
-    ).toBe(
-      'http://localhost:3000/api/auth/verify-email?token=secret&callbackURL=%2Femail-verified',
-    );
+    ).toBe('http://localhost:3000/api/auth/reset-password/secret?callbackURL=%2Freset-password');
   });
 
   it('rejects another origin or a non-auth path', () => {
     expect(() =>
-      publicAuthUrl('https://evil.example/auth/verify-email', env.PUBLIC_ORIGIN),
+      publicAuthUrl('https://evil.example/auth/reset-password/token', env.PUBLIC_ORIGIN),
     ).toThrow();
     expect(() => publicAuthUrl('http://localhost:3000/other', env.PUBLIC_ORIGIN)).toThrow();
   });
 });
 
 describe('AuthEmailSender', () => {
-  it('sends a verification email with the public link and configured sender', async () => {
-    const request = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response('{}', { status: 200 }));
+  it('sends a branded OTP email through the configured domain', async () => {
+    const client = emailClient();
     const limiter = new RateLimitService();
-    const sender = new AuthEmailSender(env, limiter);
+    const sender = new AuthEmailSender(env, limiter, client);
 
-    await sender.send(
-      'verification',
-      'maya@example.com',
-      'http://localhost:3000/auth/verify-email?token=x',
-    );
+    await sender.sendVerificationOtp(' Maya@Example.com ', '123456');
 
-    expect(request).toHaveBeenCalledOnce();
-    const [endpoint, options] = request.mock.calls[0];
-    expect(endpoint).toBe('https://api.resend.com/emails');
-    if (typeof options?.body !== 'string') throw new Error('Missing email request body');
-    const body = JSON.parse(options.body) as Record<string, unknown>;
-    expect(body.from).toBe('Noom <no-reply@noom.maazimran.dev>');
-    expect(body.to).toEqual(['maya@example.com']);
-    expect(body.text).toContain('http://localhost:3000/api/auth/verify-email?token=x');
+    expect(client.send).toHaveBeenCalledOnce();
+    const [body, options] = client.send.mock.calls[0];
+    expect(body).toMatchObject({
+      from: 'Noom <no-reply@noom.maazimran.dev>',
+      to: ['maya@example.com'],
+      subject: '123456 is your Noom verification code',
+      tags: [{ name: 'auth_type', value: 'verification_otp' }],
+    });
+    expect(body.html).toContain('Verify your email');
+    expect(body.html).toContain('123456');
+    expect(body.html).toContain('#5b4bff');
+    expect(body.text).toContain('expires in 5 minutes');
+    expect(options.idempotencyKey).toMatch(/^noom-auth-[a-f0-9]{64}$/);
+    expect(options.idempotencyKey).not.toContain('123456');
+    expect(options.idempotencyKey).not.toContain('maya@example.com');
     limiter.onModuleDestroy();
   });
 
-  it('limits repeated sends to one recipient and hides provider response details', async () => {
-    const request = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response('{}', { status: 200 }));
+  it('rewrites and sends a single-use password-reset link', async () => {
+    const client = emailClient();
     const limiter = new RateLimitService();
-    const sender = new AuthEmailSender(env, limiter);
-    const url = 'http://localhost:3000/auth/reset-password/token?callbackURL=%2Freset-password';
-    for (let i = 0; i < 4; i += 1) await sender.send('password_reset', 'maya@example.com', url);
-    expect(request).toHaveBeenCalledTimes(3);
+    const sender = new AuthEmailSender(env, limiter, client);
 
-    request.mockResolvedValue(new Response('recipient and secret token', { status: 429 }));
-    await expect(sender.send('password_reset', 'other@example.com', url)).rejects.toThrow(
+    await sender.sendPasswordReset(
+      'maya@example.com',
+      'http://localhost:3000/auth/reset-password/token?callbackURL=%2Freset-password',
+    );
+
+    const [body] = client.send.mock.calls[0];
+    expect(body.subject).toBe('Reset your Noom password');
+    expect(body.html).toContain(
+      'http://localhost:3000/api/auth/reset-password/token?callbackURL=%2Freset-password',
+    );
+    expect(body.text).toContain('expires in 30 minutes');
+    limiter.onModuleDestroy();
+  });
+
+  it('keeps independent recipient budgets for verification and recovery', async () => {
+    const client = emailClient();
+    const limiter = new RateLimitService();
+    const sender = new AuthEmailSender(env, limiter, client);
+    const url = 'http://localhost:3000/auth/reset-password/token?callbackURL=%2Freset-password';
+
+    for (let i = 0; i < 4; i += 1)
+      await sender.sendVerificationOtp('maya@example.com', `12345${i}`);
+    for (let i = 0; i < 4; i += 1) await sender.sendPasswordReset('maya@example.com', url);
+
+    expect(client.send).toHaveBeenCalledTimes(6);
+    limiter.onModuleDestroy();
+  });
+
+  it('hides provider response details from thrown errors', async () => {
+    const client = emailClient();
+    client.send.mockResolvedValueOnce({
+      data: null,
+      error: {
+        name: 'rate_limit_exceeded',
+        message: 'recipient and secret token',
+        statusCode: 429,
+      },
+      headers: null,
+    });
+    const limiter = new RateLimitService();
+    const sender = new AuthEmailSender(env, limiter, client);
+
+    await expect(sender.sendVerificationOtp('maya@example.com', '123456')).rejects.toThrow(
       'Resend rejected an authentication email (429)',
     );
     limiter.onModuleDestroy();

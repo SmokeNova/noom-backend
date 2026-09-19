@@ -1,5 +1,6 @@
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { emailOTP } from 'better-auth/plugins';
 import type { Env } from '../config/env.schema';
 import { reportError } from '../common/observability/error-reporter';
 import type { Database } from '../db/database.module';
@@ -10,6 +11,14 @@ import { AuthEmailSender } from './auth-email';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword, verifyPassword } from './password';
 
 export type Auth = ReturnType<typeof createAuth>;
+
+export const EMAIL_OTP_POLICY = {
+  length: 6,
+  expiresInSec: 5 * 60,
+  allowedAttempts: 5,
+  resendWindowSec: 60,
+  resendMax: 3,
+} as const;
 
 /** Exactly the env this factory reads — nothing wider, so callers can't guess. */
 export type AuthEnv = Pick<Env, 'NODE_ENV' | 'BETTER_AUTH_SECRET' | 'PUBLIC_ORIGIN'>;
@@ -84,24 +93,46 @@ export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSen
 
       autoSignIn: false,
       sendResetPassword: ({ user, url }) => {
-        void emailSender.send('password_reset', user.email, url).catch((error: unknown) => {
+        void emailSender.sendPasswordReset(user.email, url).catch((error: unknown) => {
           reportError(error, { feature: 'auth', operation: 'send_password_reset' });
         });
         return Promise.resolve();
       },
       revokeSessionsOnPasswordReset: true,
+      resetPasswordTokenExpiresIn: 30 * 60,
     },
 
     emailVerification: {
       sendOnSignUp: true,
-      expiresIn: 3600,
-      sendVerificationEmail: ({ user, url }) => {
-        void emailSender.send('verification', user.email, url).catch((error: unknown) => {
-          reportError(error, { feature: 'auth', operation: 'send_verification' });
-        });
-        return Promise.resolve();
-      },
+      sendOnSignIn: true,
+      autoSignInAfterVerification: false,
     },
+
+    plugins: [
+      emailOTP({
+        overrideDefaultEmailVerification: true,
+        disableSignUp: true,
+        otpLength: EMAIL_OTP_POLICY.length,
+        expiresIn: EMAIL_OTP_POLICY.expiresInSec,
+        allowedAttempts: EMAIL_OTP_POLICY.allowedAttempts,
+        storeOTP: 'hashed',
+        resendStrategy: 'rotate',
+        rateLimit: {
+          window: EMAIL_OTP_POLICY.resendWindowSec,
+          max: EMAIL_OTP_POLICY.resendMax,
+        },
+        sendVerificationOTP: ({ email, otp, type }) => {
+          // The plugin also exposes optional passwordless sign-in/reset routes.
+          // Noom deliberately supports neither: password reset remains a
+          // database-backed one-time link, and sessions require a password.
+          if (type !== 'email-verification') return Promise.resolve();
+          void emailSender.sendVerificationOtp(email, otp).catch((error: unknown) => {
+            reportError(error, { feature: 'auth', operation: 'send_verification_otp' });
+          });
+          return Promise.resolve();
+        },
+      }),
+    ],
 
     /**
      * No `socialProviders` and no `account.accountLinking`. Credentials are the
