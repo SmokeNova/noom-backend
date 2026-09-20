@@ -137,6 +137,12 @@ describe('createAuth', () => {
     expect(options.trustedOrigins).toEqual(['http://localhost:3000']);
   });
 
+  it('uses the client IP header overwritten by the trusted web proxy', () => {
+    const { options } = createAuth(db, env);
+
+    expect(options.advanced.ipAddress?.ipAddressHeaders).toEqual(['x-real-ip']);
+  });
+
   /**
    * `baseURL` is the browser's origin; `basePath` is the path this process
    * receives after the proxy strips `/api`. They are allowed to disagree, and

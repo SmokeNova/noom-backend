@@ -214,6 +214,13 @@ export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSen
 
     advanced: {
       /**
+       * The web proxy overwrites `x-real-ip` from Vercel's trusted client-IP
+       * header before adding the shared proxy secret. Tell Better Auth to use
+       * that single-value header too; its default rejects forwarded chains and
+       * otherwise collapses every caller into one fallback rate-limit bucket.
+       */
+      ipAddress: { ipAddressHeaders: ['x-real-ip'] },
+      /**
        * No `crossSubDomainCookies` and no `domain`. Host-only cookies are
        * exactly what the same-origin proxy needs, and setting a Domain here
        * would break Vercel preview deployments (§2.4.2).
