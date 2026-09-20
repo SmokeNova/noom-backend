@@ -1,4 +1,5 @@
-import { betterAuth } from 'better-auth';
+import { APIError, betterAuth, type BetterAuthPlugin } from 'better-auth';
+import { createAuthMiddleware } from 'better-auth/api';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { emailOTP } from 'better-auth/plugins';
 import type { Env } from '../config/env.schema';
@@ -22,6 +23,50 @@ export const EMAIL_OTP_POLICY = {
 
 /** Exactly the env this factory reads — nothing wider, so callers can't guess. */
 export type AuthEnv = Pick<Env, 'NODE_ENV' | 'BETTER_AUTH_SECRET' | 'PUBLIC_ORIGIN'>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Reject user-triggered email requests before Better Auth rotates an OTP or
+ * creates a reset token. The email address is always charged, even when no
+ * account exists, so the response remains safe against account enumeration.
+ */
+function authEmailRequestBudget(emailSender: AuthEmailSender): BetterAuthPlugin {
+  return {
+    id: 'auth-email-request-budget',
+    hooks: {
+      before: [
+        {
+          matcher: ({ path }) =>
+            path === '/email-otp/send-verification-otp' || path === '/request-password-reset',
+          handler: createAuthMiddleware((ctx) => {
+            const body: unknown = ctx.body;
+            if (!isRecord(body)) return Promise.resolve();
+
+            const email = typeof body.email === 'string' ? body.email : undefined;
+            const kind =
+              ctx.path === '/request-password-reset'
+                ? 'password_reset'
+                : body.type === 'email-verification'
+                  ? 'verification_otp'
+                  : undefined;
+
+            if (!email || !kind || emailSender.reserveRequest(kind, email)) {
+              return Promise.resolve();
+            }
+
+            throw APIError.from('TOO_MANY_REQUESTS', {
+              code: 'AUTH_EMAIL_RATE_LIMITED',
+              message: 'Too many email requests. Wait before trying again.',
+            });
+          }),
+        },
+      ],
+    },
+  };
+}
 
 /**
  * Better Auth lives inside NestJS because NestJS owns the database — that is
@@ -109,6 +154,7 @@ export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSen
     },
 
     plugins: [
+      authEmailRequestBudget(emailSender),
       emailOTP({
         overrideDefaultEmailVerification: true,
         disableSignUp: true,

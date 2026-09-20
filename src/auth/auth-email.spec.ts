@@ -84,17 +84,19 @@ describe('AuthEmailSender', () => {
     limiter.onModuleDestroy();
   });
 
-  it('keeps independent recipient budgets for verification and recovery', async () => {
-    const client = emailClient();
+  it('reserves independent recipient budgets before credentials are created', () => {
     const limiter = new RateLimitService();
-    const sender = new AuthEmailSender(env, limiter, client);
-    const url = 'http://localhost:3000/auth/reset-password/token?callbackURL=%2Freset-password';
+    const sender = new AuthEmailSender(env, limiter, emailClient());
 
-    for (let i = 0; i < 4; i += 1)
-      await sender.sendVerificationOtp('maya@example.com', `12345${i}`);
-    for (let i = 0; i < 4; i += 1) await sender.sendPasswordReset('maya@example.com', url);
+    expect(
+      Array.from({ length: 4 }, () =>
+        sender.reserveRequest('verification_otp', ' Maya@Example.com '),
+      ),
+    ).toEqual([true, true, true, false]);
+    expect(
+      Array.from({ length: 4 }, () => sender.reserveRequest('password_reset', 'maya@example.com')),
+    ).toEqual([true, true, true, false]);
 
-    expect(client.send).toHaveBeenCalledTimes(6);
     limiter.onModuleDestroy();
   });
 

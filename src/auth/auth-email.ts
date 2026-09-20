@@ -15,6 +15,11 @@ export type AuthEmailEnv = Pick<
 >;
 export type ResendEmailClient = Pick<Resend['emails'], 'send'>;
 
+const RECIPIENT_REQUEST_LIMIT = 3;
+const RECIPIENT_REQUEST_WINDOW_SEC = 60 * 60;
+const GLOBAL_SEND_LIMIT = 80;
+const GLOBAL_SEND_WINDOW_SEC = 24 * 60 * 60;
+
 /** Better Auth runs at /auth behind the web app's /api/auth proxy. */
 export function publicAuthUrl(rawUrl: string, publicOrigin: string): string {
   const url = new URL(rawUrl);
@@ -46,6 +51,21 @@ export class AuthEmailSender {
     return this.send('password_reset', recipient, url, passwordResetEmail(url));
   }
 
+  /**
+   * Reserves a recipient-scoped request before Better Auth creates or rotates
+   * the corresponding credential. Doing this in a before-hook is important:
+   * silently dropping a fourth OTP after the plugin has rotated it would make
+   * the last delivered code invalid without delivering its replacement.
+   */
+  reserveRequest(kind: AuthEmailKind, recipient: string): boolean {
+    const recipientKey = this.digest(recipient.trim().toLowerCase());
+    return this.rateLimit.limit(
+      `auth-email-request:${kind}:${recipientKey}`,
+      RECIPIENT_REQUEST_LIMIT,
+      RECIPIENT_REQUEST_WINDOW_SEC,
+    ).success;
+  }
+
   private async send(
     kind: AuthEmailKind,
     recipient: string,
@@ -53,13 +73,14 @@ export class AuthEmailSender {
     template: AuthEmailTemplate,
   ): Promise<void> {
     const normalisedRecipient = recipient.trim().toLowerCase();
-    const recipientKey = this.digest(normalisedRecipient);
 
-    // Each purpose gets its own recipient budget so requesting verification
-    // codes cannot lock someone out of password recovery. The shared daily
-    // ceiling leaves 20 messages of headroom under Resend's 100/day free tier.
-    if (!this.rateLimit.limit(`auth-email:${kind}:${recipientKey}`, 3, 3600).success) return;
-    if (!this.rateLimit.limit('auth-email:global', 80, 86400).success) return;
+    // Recipient budgets are reserved before token creation by the Better Auth
+    // hook in auth.config.ts. This provider-level ceiling is the final cost
+    // control and leaves 20 messages of headroom under Resend's 100/day tier.
+    if (
+      !this.rateLimit.limit('auth-email:global', GLOBAL_SEND_LIMIT, GLOBAL_SEND_WINDOW_SEC).success
+    )
+      return;
 
     const result = await this.client.send(
       {

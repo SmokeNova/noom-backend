@@ -90,6 +90,7 @@ describe('createAuth', () => {
     expect(options.emailVerification.sendOnSignIn).toBe(true);
     expect(options.emailVerification.autoSignInAfterVerification).toBe(false);
     expect(options.plugins?.map((plugin) => plugin.id)).toContain('email-otp');
+    expect(options.plugins?.map((plugin) => plugin.id)).toContain('auth-email-request-budget');
     expect(EMAIL_OTP_POLICY).toEqual({
       length: 6,
       expiresInSec: 300,
