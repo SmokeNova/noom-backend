@@ -1,35 +1,36 @@
 # Graph Report - noom-backend  (2026-09-20)
 
 ## Corpus Check
-- 189 files · ~117,345 words
+- 189 files · ~117,498 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 1085 nodes · 2617 edges · 74 communities (46 shown, 28 thin omitted)
+- 1085 nodes · 2621 edges · 87 communities (59 shown, 28 thin omitted)
 - Extraction: 100% EXTRACTED · 0% INFERRED · 0% AMBIGUOUS · INFERRED: 5 edges (avg confidence: 0.74)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `79bbf328`
+- Built from commit: `6fd3f2fe`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - SessionUser
 - auth.service.ts
-- video-access.guard.ts
+- VideoAccessContext
 - S3StorageProvider
-- index.ts
+- UsersService
 - dependencies
 - scripts
 - auth.config.ts
 - compilerOptions
 - @commitlint/config-conventional
+- ErrorReporter
 - exclude
 - upload.service.ts
 - DatabaseModule
 - nest-cli.json
-- AuthController
+- .handleWrite
 - storage-governor.service.ts
 - post-commit
 - setup-bucket.ts
@@ -43,6 +44,7 @@
 - viewer-identity.ts
 - @types/node
 - devDependencies
+- fixtures.ts
 - branch-name.sh
 - pre-commit
 - lint-staged
@@ -50,11 +52,13 @@
 - @nestjs/schematics
 - @nestjs/testing
 - prettier
+- transcripts.service.spec.ts
 - supertest
 - @swc/core
 - videos.service.ts
 - proxy.guard.ts
 - ts-node
+- .capture
 - @types/express
 - env.schema.ts
 - auth.module.ts
@@ -65,21 +69,30 @@
 - @vitest/coverage-v8
 - eslint-config-prettier
 - tsconfig.scripts.json
+- views.service.ts
+- request-id.middleware.ts
+- video-access.guard.ts
+- app.e2e-spec.ts
 - users.service.ts
 - AppController
 - CurrentUser
 - app.module.ts
-- views.controller.ts
-- videos.controller.ts
+- RateLimit
+- Env
+- views.service.spec.ts
 - gemini-transcription.provider.ts
 - VideosService
+- bootstrap.ts
 - ViewsModule
+- AuthController
 - RateLimitModule
+- TranscriptionProvider
 - StorageProvider
-- transcripts.service.spec.ts
-- views.service.ts
-- error-reporter.ts
+- users.service.spec.ts
+- complete-onboarding.dto.ts
 - @commitlint/cli
+- views.controller.ts
+- all-exceptions.filter.ts
 - Database
 - eslint-plugin-prettier
 - globals
@@ -103,37 +116,37 @@
   test/fake-db.ts → src/db/database.module.ts
 - `access()` --calls--> `videoRow()`  [EXTRACTED]
   src/sharing/watch.service.spec.ts → test/fixtures.ts
+- `build()` --calls--> `videoRow()`  [EXTRACTED]
+  src/transcripts/transcripts.service.spec.ts → test/fixtures.ts
 - `generatingRow()` --calls--> `videoRow()`  [EXTRACTED]
   src/transcripts/transcripts.service.spec.ts → test/fixtures.ts
 - `uploadingRow()` --calls--> `videoRow()`  [EXTRACTED]
   src/upload/upload.service.spec.ts → test/fixtures.ts
-- `build()` --calls--> `fakeDatabase`  [EXTRACTED]
-  src/videos/videos.service.spec.ts → test/fake-db.ts
 
 ## Import Cycles
 - None detected.
 
-## Communities (74 total, 28 thin omitted)
+## Communities (87 total, 28 thin omitted)
 
 ### Community 0 - "SessionUser"
 Cohesion: 0.14
 Nodes (17): Put, SessionUser, CompleteOnboardingDto, UpdatePreferencesDto, AvatarUploadUrlDto, CommitAvatarDto, UpdateProfileDto, MeController (+9 more)
 
 ### Community 1 - "auth.service.ts"
-Cohesion: 0.13
-Nodes (13): AUTH_BASE_PATH, AUTH_INSTANCE, REQUEST_USER_KEY, AuthService, Injectable, AuthGuard, USER, Injectable (+5 more)
+Cohesion: 0.18
+Nodes (8): AUTH_BASE_PATH, AUTH_INSTANCE, REQUEST_USER_KEY, AuthService, Injectable, USER, OptionalAuthGuard, Injectable
 
-### Community 2 - "video-access.guard.ts"
-Cohesion: 0.06
-Nodes (32): AccessResult, AccessRole, AccessUser, resolveAccess(), VideoAccess, notFound(), Injectable, VIDEO_ACCESS_KEY (+24 more)
+### Community 2 - "VideoAccessContext"
+Cohesion: 0.08
+Nodes (25): VideoAccess, VideoAccessContext, Controller, Get, UseGuards, WatchController, WatchResponse, Inject (+17 more)
 
 ### Community 3 - "S3StorageProvider"
 Cohesion: 0.08
 Nodes (14): contentDisposition(), isNotFound(), S3StorageOptions, S3StorageProvider, OPTIONS, RFC-5987, RFC-6266, RFC-5987 (+6 more)
 
-### Community 4 - "index.ts"
+### Community 4 - "UsersService"
 Cohesion: 0.24
-Nodes (8): account, session, authTables, user, verification, transcriptStatus, videoStatus, visibility
+Nodes (6): ensureUserProfile(), findUserProfile(), loadUserProfile(), UserProfileRow, Injectable, UsersService
 
 ### Community 5 - "dependencies"
 Cohesion: 0.04
@@ -151,6 +164,10 @@ Nodes (32): authEmailRequestBudget(), AuthEnv, createAuth(), EMAIL_OTP_POLICY, i
 Cohesion: 0.09
 Nodes (22): compilerOptions, allowSyntheticDefaultImports, baseUrl, declaration, emitDecoratorMetadata, esModuleInterop, experimentalDecorators, forceConsistentCasingInFileNames (+14 more)
 
+### Community 10 - "ErrorReporter"
+Cohesion: 0.16
+Nodes (13): captureContext(), clean(), ErrorContext, ErrorLevel, ErrorReporter, isAbort(), label(), reportedObjects (+5 more)
+
 ### Community 11 - "exclude"
 Cohesion: 0.20
 Nodes (9): dist, node_modules, **/*.spec.ts, src/**/*, test, exclude, extends, include (+1 more)
@@ -167,13 +184,13 @@ Nodes (4): DatabaseModule, Global, Inject, Module
 Cohesion: 0.33
 Nodes (5): collection, compilerOptions, deleteOutDir, $schema, sourceRoot
 
-### Community 15 - "AuthController"
-Cohesion: 0.16
-Nodes (10): All, Auth, AuthController, Controller, Inject, Post, Req, Res (+2 more)
+### Community 15 - ".handleWrite"
+Cohesion: 0.33
+Nodes (5): All, Post, Req, Res, UseGuards
 
 ### Community 16 - "storage-governor.service.ts"
-Cohesion: 0.20
-Nodes (10): QUOTAS, RECORDING, AdmissionOutcome, AdmissionRequest, decideAdmission(), isOverWarnRatio(), LedgerSnapshot, InsufficientStorageException (+2 more)
+Cohesion: 0.18
+Nodes (10): APP_STATE_ID, appState, uploadReservations, AdmissionOutcome, AdmissionRequest, decideAdmission(), isOverWarnRatio(), LedgerSnapshot (+2 more)
 
 ### Community 17 - "post-commit"
 Cohesion: 0.40
@@ -207,13 +224,25 @@ Nodes (18): getClientIp(), header(), ANON_ID_COOKIE, cookieOptions(), parseCooki
 Cohesion: 0.29
 Nodes (7): eslint, @eslint/js, husky, devDependencies, eslint, @eslint/js, husky
 
+### Community 29 - "fixtures.ts"
+Cohesion: 0.27
+Nodes (8): access(), generatingRow(), uploadingRow(), access(), profileRow(), TEST_USER, TEST_VIDEO_ID, videoRow()
+
+### Community 37 - "transcripts.service.spec.ts"
+Cohesion: 0.21
+Nodes (9): minutesAgo(), NOW, AUDIO_MIME_TYPES, MAX_AUDIO_BYTES, MAX_CONCURRENT_TRANSCRIPTIONS, TRANSCRIPT_STALE_MS, normaliseMime(), AUDIO (+1 more)
+
 ### Community 40 - "videos.service.ts"
-Cohesion: 0.22
-Nodes (12): transcripts, videos, PLAYBACK_URL_TTL_SEC, effectiveStatus(), toTranscriptResponse(), TranscriptRow, TranscriptStatus, VideoRow (+4 more)
+Cohesion: 0.27
+Nodes (10): transcripts, videos, effectiveStatus(), toTranscriptResponse(), TranscriptRow, TranscriptStatus, VideoRow, UpdateVideoInput (+2 more)
 
 ### Community 41 - "proxy.guard.ts"
 Cohesion: 0.18
 Nodes (7): CommonModule, Global, Module, constantTimeEquals(), ProxyGuard, SECRET, Injectable
+
+### Community 43 - ".capture"
+Cohesion: 0.30
+Nodes (4): StorageSweeperJob, Cron, Inject, Injectable
 
 ### Community 45 - "env.schema.ts"
 Cohesion: 0.18
@@ -227,64 +256,100 @@ Nodes (9): AuthModule, Global, Module, GovernorModule, Module, SharingModule, Mo
 Cohesion: 0.25
 Nodes (7): scripts/**/*.ts, compilerOptions, module, moduleResolution, extends, include, ./tsconfig.json
 
+### Community 58 - "views.service.ts"
+Cohesion: 0.24
+Nodes (8): userProfile, initialsOf(), toWatchResponse(), PLAYBACK_URL_TTL_SEC, HeartbeatInput, heartbeatSchema, NamedViewer, VIEW_DEDUPE_WINDOW_MS
+
+### Community 59 - "request-id.middleware.ts"
+Cohesion: 0.29
+Nodes (7): LoggingInterceptor, statusOf(), Injectable, getRequestId(), REQUEST_ID_HEADER, requestIdMiddleware(), run()
+
+### Community 60 - "video-access.guard.ts"
+Cohesion: 0.29
+Nodes (5): resolveAccess(), notFound(), Injectable, VIDEO_ACCESS_KEY, VideoAccessGuard
+
+### Community 61 - "app.e2e-spec.ts"
+Cohesion: 0.25
+Nodes (7): AppModule, Module, PG_POOL, PROFILE_ROW, SESSION_USER, E2E_PROXY_SECRET, TEST_ENV
+
 ### Community 62 - "users.service.ts"
 Cohesion: 0.19
-Nodes (11): TRANSCRIPTION_PROVIDER, AVATAR, APP_STATE_ID, appState, uploadReservations, AvatarUploadUrlInput, avatarUploadUrlSchema, CommitAvatarInput (+3 more)
+Nodes (12): TRANSCRIPTION_PROVIDER, AVATAR, QUOTAS, RECORDING, AvatarUploadUrlInput, avatarUploadUrlSchema, CommitAvatarInput, commitAvatarSchema (+4 more)
 
 ### Community 63 - "AppController"
 Cohesion: 0.40
 Nodes (3): AppController, Controller, Get
 
 ### Community 64 - "CurrentUser"
-Cohesion: 0.25
-Nodes (12): CurrentUser, CompleteUploadDto, PartUrlsDto, Body, Controller, HttpCode, Param, Post (+4 more)
+Cohesion: 0.20
+Nodes (14): CurrentUser, AuthGuard, Injectable, CompleteUploadDto, PartUrlsDto, Body, Controller, HttpCode (+6 more)
 
 ### Community 65 - "app.module.ts"
 Cohesion: 0.22
 Nodes (10): HealthModule, Module, JobsModule, Module, StorageModule, Module, SystemModule, Module (+2 more)
 
-### Community 66 - "views.controller.ts"
-Cohesion: 0.23
-Nodes (7): RATE_LIMIT_KEY, RateLimit(), RateLimitOptions, RateLimitScope, RateLimitGuard, ContextInput, Injectable
+### Community 66 - "RateLimit"
+Cohesion: 0.15
+Nodes (12): RATE_LIMIT_KEY, RateLimit(), RateLimitOptions, RateLimitScope, RateLimitGuard, ContextInput, Injectable, CreateVideoDto (+4 more)
 
-### Community 68 - "videos.controller.ts"
-Cohesion: 0.13
-Nodes (15): Query, CreateVideoDto, ListVideosDto, UpdateVideoDto, Body, Controller, Delete, Get (+7 more)
+### Community 67 - "Env"
+Cohesion: 0.22
+Nodes (6): Env, Inject, StorageReconcileJob, Inject, Injectable, Inject
+
+### Community 68 - "views.service.spec.ts"
+Cohesion: 0.25
+Nodes (5): AccessResult, AccessRole, AccessUser, RETENTION_BUCKETS, VIEWER
 
 ### Community 69 - "gemini-transcription.provider.ts"
-Cohesion: 0.08
-Nodes (26): TranscriptionError, TranscriptionErrorCode, TranscriptionRequest, TranscriptionResult, extractText(), GeminiResponse, GeminiTranscriptionProvider, RESPONSE_SCHEMA (+18 more)
+Cohesion: 0.06
+Nodes (35): TranscriptionError, TranscriptionErrorCode, TranscriptionRequest, TranscriptionResult, extractText(), GeminiResponse, GeminiTranscriptionProvider, RESPONSE_SCHEMA (+27 more)
 
 ### Community 70 - "VideosService"
-Cohesion: 0.08
-Nodes (21): Inject, CompleteUploadInput, Injectable, UploadService, downloadFilename(), EXTENSION_BY_MIME, stripControlChars(), ListVideosQuery (+13 more)
+Cohesion: 0.06
+Nodes (30): Query, CompleteUploadInput, Injectable, UploadService, downloadFilename(), EXTENSION_BY_MIME, stripControlChars(), ListVideosDto (+22 more)
+
+### Community 71 - "bootstrap.ts"
+Cohesion: 0.46
+Nodes (5): configureApp(), createExpressApp(), installBodyParsers(), isTranscriptAudioUpload(), bootstrap()
+
+### Community 73 - "AuthController"
+Cohesion: 0.29
+Nodes (5): Auth, AuthController, Controller, Inject, Inject
 
 ### Community 74 - "RateLimitModule"
 Cohesion: 0.67
 Nodes (3): RateLimitModule, Global, Module
 
+### Community 75 - "TranscriptionProvider"
+Cohesion: 0.33
+Nodes (3): TranscriptionProvider, Inject, Inject
+
 ### Community 76 - "StorageProvider"
 Cohesion: 0.14
-Nodes (6): DRIZZLE, userProfile, DependencyStatus, rebuildUserCountersSql, STORAGE_PROVIDER, StorageProvider
+Nodes (5): DRIZZLE, DependencyStatus, rebuildUserCountersSql, STORAGE_PROVIDER, StorageProvider
 
-### Community 77 - "transcripts.service.spec.ts"
-Cohesion: 0.05
-Nodes (47): AppModule, Module, configureApp(), createExpressApp(), installBodyParsers(), isTranscriptAudioUpload(), getRequestId(), REQUEST_ID_HEADER (+39 more)
+### Community 77 - "users.service.spec.ts"
+Cohesion: 0.14
+Nodes (13): build(), user, build(), build(), BUILDER_METHODS, BuilderCalls, BuilderMethod, calledBuilderMethod() (+5 more)
 
-### Community 80 - "views.service.ts"
-Cohesion: 0.09
-Nodes (24): videoViews, initialsOf(), toWatchResponse(), HeartbeatDto, HeartbeatInput, heartbeatSchema, AnalyticsController, Body (+16 more)
+### Community 78 - "complete-onboarding.dto.ts"
+Cohesion: 0.40
+Nodes (4): CompleteOnboardingInput, completeOnboardingSchema, UpdatePreferencesInput, updatePreferencesSchema
 
-### Community 86 - "error-reporter.ts"
-Cohesion: 0.08
-Nodes (32): Catch, AllExceptionsFilter, ErrorBody, EXPECTED_OPERATIONAL_ERRORS, isMachineCode(), pathOf(), routeOf(), slugify() (+24 more)
+### Community 80 - "views.controller.ts"
+Cohesion: 0.13
+Nodes (17): HeartbeatDto, AnalyticsController, Body, Controller, Get, HttpCode, Param, Post (+9 more)
+
+### Community 86 - "all-exceptions.filter.ts"
+Cohesion: 0.12
+Nodes (21): Catch, AllExceptionsFilter, ErrorBody, EXPECTED_OPERATIONAL_ERRORS, isMachineCode(), pathOf(), routeOf(), slugify() (+13 more)
 
 ### Community 92 - "Database"
-Cohesion: 0.05
-Nodes (33): TranscriptionProvider, ErrorReporter, Injectable, Env, Database, isOverTripRatio(), StorageGovernorService, toAdmissionException() (+25 more)
+Cohesion: 0.15
+Nodes (8): Database, isOverTripRatio(), StorageGovernorService, toAdmissionException(), Injectable, Cron, Inject, Inject
 
 ## Knowledge Gaps
-- **215 isolated node(s):** `env`, `AuthEmailKind`, `db`, `env`, `sentEmails` (+210 more)
+- **215 isolated node(s):** `db`, `env`, `sentEmails`, `emailSender`, `branch-name.sh script` (+210 more)
   These have ≤1 connection - possible missing edges or undocumented components.
 - **28 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -292,16 +357,16 @@ Nodes (33): TranscriptionProvider, ErrorReporter, Injectable, Env, Database, isO
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `scripts` connect `scripts` to `dependencies`?**
-  _High betweenness centrality (0.209) - this node is a cross-community bridge._
-- **What connects `env`, `AuthEmailKind`, `db` to the rest of the system?**
+  _High betweenness centrality (0.184) - this node is a cross-community bridge._
+- **What connects `db`, `env`, `sentEmails` to the rest of the system?**
   _215 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `SessionUser` be split into smaller, more focused modules?**
   _Cohesion score 0.13538461538461538 - nodes in this community are weakly interconnected._
-- **Should `auth.service.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.13054187192118227 - nodes in this community are weakly interconnected._
-- **Should `video-access.guard.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.06101190476190476 - nodes in this community are weakly interconnected._
+- **Should `VideoAccessContext` be split into smaller, more focused modules?**
+  _Cohesion score 0.07764705882352942 - nodes in this community are weakly interconnected._
 - **Should `S3StorageProvider` be split into smaller, more focused modules?**
   _Cohesion score 0.08172043010752689 - nodes in this community are weakly interconnected._
 - **Should `dependencies` be split into smaller, more focused modules?**
   _Cohesion score 0.041666666666666664 - nodes in this community are weakly interconnected._
+- **Should `scripts` be split into smaller, more focused modules?**
+  _Cohesion score 0.05975609756097561 - nodes in this community are weakly interconnected._
