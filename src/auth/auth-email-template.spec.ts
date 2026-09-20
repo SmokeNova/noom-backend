@@ -17,6 +17,7 @@ describe('authentication email templates', () => {
 
     expect(email.html).toContain('token=a&amp;next=&quot;unsafe&quot;');
     expect(email.html).not.toContain('next="unsafe"');
+    expect(email.html).toContain('target="_blank" rel="noopener noreferrer"');
     expect(email.text).toContain('https://example.com/reset?token=a&next="unsafe"');
   });
 });

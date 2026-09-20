@@ -129,7 +129,7 @@ export function passwordResetEmail(url: string): AuthEmailTemplate {
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                   <tr>
                     <td align="center" style="padding-bottom:26px;">
-                      <a href="${safeUrl}" style="display:inline-block;border-radius:999px;background:${BRAND.primary};padding:15px 26px;font-size:15px;font-weight:700;line-height:1;color:#ffffff;text-decoration:none;">Choose a new password</a>
+                      <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;border-radius:999px;background:${BRAND.primary};padding:15px 26px;font-size:15px;font-weight:700;line-height:1;color:#ffffff;text-decoration:none;">Choose a new password</a>
                     </td>
                   </tr>
                 </table>
