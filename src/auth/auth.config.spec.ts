@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fakeDatabase, payloadOf, queryResult } from '../../test/fake-db';
+import { calledBuilderMethod, fakeDatabase, payloadOf, queryResult } from '../../test/fake-db';
 import type { Database } from '../db/database.module';
 import { EMAIL_OTP_POLICY, type AuthEnv, createAuth as createConfiguredAuth } from './auth.config';
 import type { AuthEmailSender } from './auth-email';
@@ -114,6 +114,20 @@ describe('createAuth', () => {
     expect(sentEmails).toEqual([
       { kind: 'password_reset', recipient: 'maya@example.com', value: 'https://example.com/reset' },
     ]);
+  });
+
+  it('invalidates every other outstanding reset link after a password change', async () => {
+    const fake = fakeDatabase();
+    const deletion = queryResult([]);
+    fake.delete.mockReturnValueOnce(deletion);
+
+    const { options } = createAuth(fake.db, env);
+    await options.emailAndPassword.onPasswordReset?.({
+      user: { id: 'user_1' } as never,
+    });
+
+    expect(fake.delete).toHaveBeenCalledOnce();
+    expect(calledBuilderMethod(deletion, 'where')).toBe(true);
   });
 
   it('trusts only the public web origin', () => {

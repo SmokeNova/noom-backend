@@ -2,6 +2,7 @@ import { APIError, betterAuth, type BetterAuthPlugin } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { emailOTP } from 'better-auth/plugins';
+import { and, eq, like } from 'drizzle-orm';
 import type { Env } from '../config/env.schema';
 import { reportError } from '../common/observability/error-reporter';
 import type { Database } from '../db/database.module';
@@ -145,6 +146,30 @@ export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSen
       },
       revokeSessionsOnPasswordReset: true,
       resetPasswordTokenExpiresIn: 30 * 60,
+      onPasswordReset: async ({ user }) => {
+        try {
+          // Better Auth consumes the link that was used, but leaves any other
+          // reset links for this account alive. Once the password changes,
+          // every older recovery link must stop working as well.
+          await db
+            .delete(schema.verification)
+            .where(
+              and(
+                eq(schema.verification.value, user.id),
+                like(schema.verification.identifier, 'reset-password:%'),
+              ),
+            );
+        } catch (error) {
+          // Do not interrupt Better Auth before it reaches its built-in session
+          // revocation. The failure is operationally visible and the remaining
+          // links still expire at the hard 30-minute ceiling.
+          reportError(error, {
+            feature: 'auth',
+            operation: 'revoke_password_reset_tokens',
+            userId: user.id,
+          });
+        }
+      },
     },
 
     emailVerification: {
