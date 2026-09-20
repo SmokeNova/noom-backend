@@ -1,21 +1,21 @@
-# Graph Report - noom-backend  (2026-09-20)
+# Graph Report - noom-backend  (2026-09-21)
 
 ## Corpus Check
-- 189 files · ~117,498 words
+- 189 files · ~117,572 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 1085 nodes · 2621 edges · 87 communities (59 shown, 28 thin omitted)
-- Extraction: 100% EXTRACTED · 0% INFERRED · 0% AMBIGUOUS · INFERRED: 5 edges (avg confidence: 0.74)
+- 1085 nodes · 2629 edges · 87 communities (59 shown, 28 thin omitted)
+- Extraction: 100% EXTRACTED · 0% INFERRED · 0% AMBIGUOUS · INFERRED: 7 edges (avg confidence: 0.76)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `6fd3f2fe`
+- Built from commit: `a0b23c11`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- SessionUser
+- MeController
 - auth.service.ts
 - VideoAccessContext
 - S3StorageProvider
@@ -90,8 +90,8 @@
 - StorageProvider
 - users.service.spec.ts
 - complete-onboarding.dto.ts
-- @commitlint/cli
-- views.controller.ts
+- eslint
+- SessionUser
 - all-exceptions.filter.ts
 - Database
 - eslint-plugin-prettier
@@ -100,7 +100,7 @@
 - @types/pg
 
 ## God Nodes (most connected - your core abstractions)
-1. `Database` - 73 edges
+1. `Database` - 74 edges
 2. `SessionUser` - 70 edges
 3. `StorageGovernorService` - 34 edges
 4. `VideosService` - 34 edges
@@ -128,9 +128,9 @@
 
 ## Communities (87 total, 28 thin omitted)
 
-### Community 0 - "SessionUser"
-Cohesion: 0.14
-Nodes (17): Put, SessionUser, CompleteOnboardingDto, UpdatePreferencesDto, AvatarUploadUrlDto, CommitAvatarDto, UpdateProfileDto, MeController (+9 more)
+### Community 0 - "MeController"
+Cohesion: 0.13
+Nodes (16): Put, CompleteOnboardingDto, UpdatePreferencesDto, AvatarUploadUrlDto, CommitAvatarDto, UpdateProfileDto, MeController, Body (+8 more)
 
 ### Community 1 - "auth.service.ts"
 Cohesion: 0.18
@@ -158,15 +158,15 @@ Nodes (33): scripts, build, db:generate, db:migrate, db:push, db:studio, format,
 
 ### Community 7 - "auth.config.ts"
 Cohesion: 0.07
-Nodes (32): authEmailRequestBudget(), AuthEnv, createAuth(), EMAIL_OTP_POLICY, isRecord(), createAuth(), db, emailSender (+24 more)
+Nodes (33): authEmailRequestBudget(), AuthEnv, createAuth(), EMAIL_OTP_POLICY, isRecord(), createAuth(), db, emailSender (+25 more)
 
 ### Community 8 - "compilerOptions"
 Cohesion: 0.09
 Nodes (22): compilerOptions, allowSyntheticDefaultImports, baseUrl, declaration, emitDecoratorMetadata, esModuleInterop, experimentalDecorators, forceConsistentCasingInFileNames (+14 more)
 
 ### Community 10 - "ErrorReporter"
-Cohesion: 0.16
-Nodes (13): captureContext(), clean(), ErrorContext, ErrorLevel, ErrorReporter, isAbort(), label(), reportedObjects (+5 more)
+Cohesion: 0.17
+Nodes (12): captureContext(), clean(), ErrorContext, ErrorLevel, ErrorReporter, isAbort(), label(), reportedObjects (+4 more)
 
 ### Community 11 - "exclude"
 Cohesion: 0.20
@@ -222,7 +222,7 @@ Nodes (18): getClientIp(), header(), ANON_ID_COOKIE, cookieOptions(), parseCooki
 
 ### Community 28 - "devDependencies"
 Cohesion: 0.29
-Nodes (7): eslint, @eslint/js, husky, devDependencies, eslint, @eslint/js, husky
+Nodes (7): @commitlint/cli, @eslint/js, husky, devDependencies, @commitlint/cli, @eslint/js, husky
 
 ### Community 29 - "fixtures.ts"
 Cohesion: 0.27
@@ -336,9 +336,9 @@ Nodes (13): build(), user, build(), build(), BUILDER_METHODS, BuilderCalls, Buil
 Cohesion: 0.40
 Nodes (4): CompleteOnboardingInput, completeOnboardingSchema, UpdatePreferencesInput, updatePreferencesSchema
 
-### Community 80 - "views.controller.ts"
+### Community 80 - "SessionUser"
 Cohesion: 0.13
-Nodes (17): HeartbeatDto, AnalyticsController, Body, Controller, Get, HttpCode, Param, Post (+9 more)
+Nodes (18): SessionUser, HeartbeatDto, AnalyticsController, Body, Controller, Get, HttpCode, Param (+10 more)
 
 ### Community 86 - "all-exceptions.filter.ts"
 Cohesion: 0.12
@@ -349,7 +349,7 @@ Cohesion: 0.15
 Nodes (8): Database, isOverTripRatio(), StorageGovernorService, toAdmissionException(), Injectable, Cron, Inject, Inject
 
 ## Knowledge Gaps
-- **215 isolated node(s):** `db`, `env`, `sentEmails`, `emailSender`, `branch-name.sh script` (+210 more)
+- **215 isolated node(s):** `branch-name.sh script`, `$schema`, `collection`, `sourceRoot`, `deleteOutDir` (+210 more)
   These have ≤1 connection - possible missing edges or undocumented components.
 - **28 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -357,11 +357,11 @@ Nodes (8): Database, isOverTripRatio(), StorageGovernorService, toAdmissionExcep
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `scripts` connect `scripts` to `dependencies`?**
-  _High betweenness centrality (0.184) - this node is a cross-community bridge._
-- **What connects `db`, `env`, `sentEmails` to the rest of the system?**
+  _High betweenness centrality (0.192) - this node is a cross-community bridge._
+- **What connects `branch-name.sh script`, `$schema`, `collection` to the rest of the system?**
   _215 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `SessionUser` be split into smaller, more focused modules?**
-  _Cohesion score 0.13538461538461538 - nodes in this community are weakly interconnected._
+- **Should `MeController` be split into smaller, more focused modules?**
+  _Cohesion score 0.12681159420289856 - nodes in this community are weakly interconnected._
 - **Should `VideoAccessContext` be split into smaller, more focused modules?**
   _Cohesion score 0.07764705882352942 - nodes in this community are weakly interconnected._
 - **Should `S3StorageProvider` be split into smaller, more focused modules?**

@@ -1,5 +1,5 @@
 {
-  "0": "SessionUser",
+  "0": "MeController",
   "1": "auth.service.ts",
   "2": "VideoAccessContext",
   "3": "S3StorageProvider",
@@ -78,8 +78,8 @@
   "76": "StorageProvider",
   "77": "users.service.spec.ts",
   "78": "complete-onboarding.dto.ts",
-  "79": "@commitlint/cli",
-  "80": "views.controller.ts",
+  "79": "eslint",
+  "80": "SessionUser",
   "86": "all-exceptions.filter.ts",
   "92": "Database",
   "93": "eslint-plugin-prettier",
