@@ -40,6 +40,7 @@ const MESSAGE_ISSUE_LIMIT = 3;
 const EXPECTED_OPERATIONAL_ERRORS = new Set([
   'ai_busy',
   'ai_disabled',
+  'maintenance_mode',
   'storage_full',
   'storage_paused',
   'upstream_timeout',

@@ -22,6 +22,7 @@ outside the project scope. Account passwords remain protected with Argon2id thro
 - Google Gemini for optional transcripts, chapters, summaries, and title suggestions
 - Vitest, Supertest, and optional real-Postgres integration tests
 - Sentry for optional production error reporting
+- Upstash Redis for the backend-authoritative emergency maintenance flag
 
 ## Request architecture
 
@@ -45,16 +46,17 @@ recording, playback, sharing, and analytics.
 
 All authenticated routes require the session resolved by Better Auth.
 
-| Surface    | Routes                                                                           |
-| ---------- | -------------------------------------------------------------------------------- |
-| Auth       | `/auth/*`                                                                        |
-| Profile    | `GET /me`, `POST /me/onboarding`, `PATCH /me/preferences`, profile/avatar routes |
-| Library    | `GET /videos`, `POST /videos`, `GET/PATCH/DELETE /videos/:id`                    |
-| Upload     | `/videos/:id/upload/*`, `/videos/:id/thumbnail-url`                              |
-| Sharing    | `GET /watch/:slug`, playback, download, transcript, and view-session routes      |
-| AI         | owner transcript generation and AI-title decision routes                         |
-| Analytics  | `GET /videos/:id/analytics` and view heartbeats                                  |
-| Operations | health checks and operator-only storage state/kill-switch routes                 |
+| Surface     | Routes                                                                           |
+| ----------- | -------------------------------------------------------------------------------- |
+| Auth        | `/auth/*`                                                                        |
+| Profile     | `GET /me`, `POST /me/onboarding`, `PATCH /me/preferences`, profile/avatar routes |
+| Library     | `GET /videos`, `POST /videos`, `GET/PATCH/DELETE /videos/:id`                    |
+| Upload      | `/videos/:id/upload/*`, `/videos/:id/thumbnail-url`                              |
+| Sharing     | `GET /watch/:slug`, playback, download, transcript, and view-session routes      |
+| AI          | owner transcript generation and AI-title decision routes                         |
+| Analytics   | `GET /videos/:id/analytics` and view heartbeats                                  |
+| Operations  | health checks and operator-only storage state/kill-switch routes                 |
+| Maintenance | status/SSE endpoints; a global guard returns 503 while the flag is enabled       |
 
 The public access guard has one intentionally small rule set:
 
@@ -179,5 +181,9 @@ auth, onboarding, sharing, removed-route behavior, video CRUD, uploads, transcri
   are not stored.
 - Scheduled cleanup runs in-process, so the API is deployed as a long-lived Node service rather
   than a serverless function.
+- Maintenance mode is controlled only through the Upstash key named by `MAINTENANCE_REDIS_KEY`
+  (`noom:maintenance` by default). Set it to `true` to block all API routes except `/health/*`
+  and `/maintenance/*`; set it to `false` or delete it to restore service. Configure the API with
+  the Upstash read-only REST token. Redis credentials and reads never reach the browser.
 
 Noom is a portfolio project and is not affiliated with Loom.

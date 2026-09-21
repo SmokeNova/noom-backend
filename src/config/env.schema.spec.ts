@@ -20,6 +20,8 @@ const prodExtras = {
   PUBLIC_ORIGIN: 'https://noom-web.vercel.app',
   PROXY_SHARED_SECRET: 'p'.repeat(16),
   IP_HASH_SALT: 's'.repeat(16),
+  UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+  UPSTASH_REDIS_REST_TOKEN: 'read-only-token',
 };
 
 describe('validateEnv', () => {
@@ -34,6 +36,8 @@ describe('validateEnv', () => {
     expect(env.S3_FORCE_PATH_STYLE).toBe(false);
     expect(env.RETENTION_DAYS).toBe(30);
     expect(env.AUTH_EMAIL_FROM).toBe('no-reply@noom.maazimran.dev');
+    expect(env.MAINTENANCE_REDIS_KEY).toBe('noom:maintenance');
+    expect(env.MAINTENANCE_POLL_INTERVAL_MS).toBe(10_000);
   });
 
   it('defaults the storage budget to 8 GiB, below the 10 GB free tier', () => {
@@ -103,7 +107,12 @@ describe('validateEnv', () => {
       expect(env.PROXY_SHARED_SECRET).toBe('p'.repeat(16));
     });
 
-    it.each(['PROXY_SHARED_SECRET', 'IP_HASH_SALT'])('requires %s in production', (key) => {
+    it.each([
+      'PROXY_SHARED_SECRET',
+      'IP_HASH_SALT',
+      'UPSTASH_REDIS_REST_URL',
+      'UPSTASH_REDIS_REST_TOKEN',
+    ])('requires %s in production', (key) => {
       const partial = { ...base, ...prodExtras } as Record<string, unknown>;
       delete partial[key];
       expect(() => validateEnv(partial)).toThrow(new RegExp(key));
@@ -144,19 +153,23 @@ describe('validateEnv', () => {
       ).not.toThrow();
     });
 
-    /**
-     * Rate limiting moved in-process (§14.2). A deployment that still carries
-     * the old Upstash pair should boot and ignore them, not fail on an unknown
-     * key — env vars outlive the code that read them.
-     */
-    it('ignores leftover Upstash credentials rather than rejecting them', () => {
-      const env = validateEnv({
-        ...base,
-        UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
-        UPSTASH_REDIS_REST_TOKEN: 'token',
-      });
+    it('requires the Upstash URL and token as a pair', () => {
+      expect(() =>
+        validateEnv({ ...base, UPSTASH_REDIS_REST_URL: 'https://example.upstash.io' }),
+      ).toThrow(/must be set together/);
+      expect(() => validateEnv({ ...base, UPSTASH_REDIS_REST_TOKEN: 'token' })).toThrow(
+        /must be set together/,
+      );
+    });
 
-      expect(env).not.toHaveProperty('UPSTASH_REDIS_REST_URL');
+    it('requires an HTTPS Upstash REST endpoint', () => {
+      expect(() =>
+        validateEnv({
+          ...base,
+          UPSTASH_REDIS_REST_URL: 'http://example.upstash.io',
+          UPSTASH_REDIS_REST_TOKEN: 'token',
+        }),
+      ).toThrow(/UPSTASH_REDIS_REST_URL/);
     });
   });
 
