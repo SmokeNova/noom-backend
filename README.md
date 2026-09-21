@@ -131,6 +131,17 @@ npm run start:dev
 
 The API listens on `http://localhost:4000` by default. The web frontend normally owns port 3000.
 
+### Authentication email
+
+Authentication email always uses Resend, including local development. Create a sending-only API key
+restricted to the verified `noom.maazimran.dev` domain and set `RESEND_API_KEY` in the backend
+environment. The sender defaults to `Noom <no-reply@noom.maazimran.dev>`; the API key stays only in
+the backend. `PUBLIC_ORIGIN` must be the running web app because password-reset links return through
+its `/api/auth` proxy.
+
+Accounts created before verification was enabled have `emailVerified=false`. Those users must
+request a verification code before their next sign-in. Password resets do not bypass verification.
+
 ## Database migrations
 
 Drizzle schema modules live in `src/db/schema`; committed SQL lives in `drizzle`.
@@ -159,8 +170,9 @@ auth, onboarding, sharing, removed-route behavior, video CRUD, uploads, transcri
 
 ## Operational notes
 
-- Email verification and password reset are disabled because this portfolio deployment has no
-  transactional email provider. The UI does not advertise either flow.
+- Email verification and password reset use Better Auth and Resend in every environment. Configure
+  `RESEND_API_KEY`, the verified sender domain, and `PUBLIC_ORIGIN`; reset links use the web app's
+  `/api/auth` proxy. Verification codes and reset tokens are never written to application logs.
 - Rate limits are in-process and assume the free deployment runs one API instance. Moving to more
   than one instance requires a shared limiter.
 - Anonymous analytics use a stable httpOnly viewer cookie and a rotating salted IP hash; raw IPs

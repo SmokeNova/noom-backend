@@ -9,6 +9,7 @@ const base = {
   DATABASE_URL: 'postgresql://user:pass@localhost:5432/noom',
   BETTER_AUTH_SECRET: 'a'.repeat(32),
   PUBLIC_ORIGIN: 'http://localhost:3000',
+  RESEND_API_KEY: 're_test',
   S3_ENDPOINT: 'https://s3.us-west-004.backblazeb2.com',
   S3_ACCESS_KEY_ID: 'key-id',
   S3_SECRET_ACCESS_KEY: 'key-secret',
@@ -32,6 +33,7 @@ describe('validateEnv', () => {
     expect(env.S3_BUCKET).toBe('noom-media');
     expect(env.S3_FORCE_PATH_STYLE).toBe(false);
     expect(env.RETENTION_DAYS).toBe(30);
+    expect(env.AUTH_EMAIL_FROM).toBe('no-reply@noom.maazimran.dev');
   });
 
   it('defaults the storage budget to 8 GiB, below the 10 GB free tier', () => {
@@ -121,6 +123,12 @@ describe('validateEnv', () => {
     it('allows those same secrets to be absent in development', () => {
       expect(() => validateEnv({ ...base })).not.toThrow();
     });
+  });
+
+  it('requires a Resend API key in every environment', () => {
+    const partial = { ...base } as Record<string, unknown>;
+    delete partial.RESEND_API_KEY;
+    expect(() => validateEnv(partial)).toThrow(/RESEND_API_KEY/);
   });
 
   describe('cross-field invariants', () => {

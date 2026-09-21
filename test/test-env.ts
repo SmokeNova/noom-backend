@@ -16,6 +16,7 @@ const TEST_ENV: Record<string, string> = {
   DATABASE_URL: 'postgresql://user:pass@localhost:5432/noom_test',
   BETTER_AUTH_SECRET: 'e'.repeat(32),
   PUBLIC_ORIGIN: 'http://localhost:3000',
+  RESEND_API_KEY: 're_test_never_sent',
   S3_ENDPOINT: 'https://s3.us-west-004.backblazeb2.com',
   S3_ACCESS_KEY_ID: 'test-key-id',
   S3_SECRET_ACCESS_KEY: 'test-key-secret',
