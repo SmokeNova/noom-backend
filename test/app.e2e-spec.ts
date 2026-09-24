@@ -7,6 +7,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { AUTH_INSTANCE } from '../src/auth/auth.constants';
 import { DRIZZLE, PG_POOL } from '../src/db/database.module';
+import { MaintenanceService } from '../src/maintenance/maintenance.service';
 import { STORAGE_PROVIDER } from '../src/storage/storage.constants';
 import { fakeDatabase, queryResult } from './fake-db';
 import { videoRow } from './fixtures';
@@ -52,6 +53,7 @@ describe('Noom API (e2e)', () => {
 
   const db = fakeDatabase();
   const getSession = vi.fn().mockResolvedValue(null);
+  const maintenanceEnabled = vi.fn().mockResolvedValue(false);
 
   /**
    * One object, referenced by both the provider and its own `transaction` — see
@@ -96,6 +98,8 @@ describe('Noom API (e2e)', () => {
         signGetUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}`)),
         signDownloadUrl: vi.fn((key: string) => Promise.resolve(`https://signed/${key}?dl=1`)),
       })
+      .overrideProvider(MaintenanceService)
+      .useValue({ isEnabled: maintenanceEnabled })
       .overrideProvider(AUTH_INSTANCE)
       .useValue({
         api: { getSession },
@@ -183,6 +187,39 @@ describe('Noom API (e2e)', () => {
      */
     it('answers without the proxy secret', async () => {
       await request(server()).get('/health/live').expect(200);
+    });
+  });
+
+  describe('GET /maintenance/status', () => {
+    it('reports maintenance off when Redis is not configured in the test environment', async () => {
+      const res = await withProxy('/maintenance/status').expect(200);
+      expect(res.body).toEqual({ maintenance: false });
+      expect(res.headers['cache-control']).toContain('no-store');
+    });
+
+    it('still requires the application proxy secret', async () => {
+      await request(server()).get('/maintenance/status').expect(403);
+    });
+
+    it('blocks ordinary API routes with a stable 503 while enabled', async () => {
+      maintenanceEnabled.mockResolvedValueOnce(true);
+
+      const res = await withProxy('/').expect(503);
+      expect(res.body).toMatchObject({
+        statusCode: 503,
+        error: 'maintenance_mode',
+        message: 'Noom is temporarily unavailable while maintenance is in progress.',
+      });
+    });
+
+    it('checks the proxy secret before reading Redis', async () => {
+      maintenanceEnabled.mockClear();
+      maintenanceEnabled.mockResolvedValue(true);
+
+      await request(server()).get('/').expect(403);
+      expect(maintenanceEnabled).not.toHaveBeenCalled();
+
+      maintenanceEnabled.mockResolvedValue(false);
     });
   });
 

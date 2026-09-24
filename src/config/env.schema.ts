@@ -75,6 +75,18 @@ export const envSchema = z.object({
   // Shared with the web app; the ProxyGuard rejects requests without it.
   PROXY_SHARED_SECRET: z.string().min(16).optional(),
 
+  // Emergency maintenance flag (Upstash Redis). The application only reads it.
+  UPSTASH_REDIS_REST_URL: z.url().startsWith('https://').optional(),
+  UPSTASH_REDIS_REST_TOKEN: z.string().min(1).optional(),
+  MAINTENANCE_REDIS_KEY: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[A-Za-z0-9:_-]+$/)
+    .default('noom:maintenance'),
+  MAINTENANCE_POLL_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
+  MAINTENANCE_REDIS_TIMEOUT_MS: z.coerce.number().int().min(100).max(5_000).default(1_500),
+
   // ── Object storage (Backblaze B2 via its S3-compatible API, §2.7) ────────
   // Deliberately provider-neutral names: swapping to R2/MinIO is env-only.
   STORAGE_PROVIDER: z.enum(['b2', 'r2', 's3', 'minio']).default('b2'),
@@ -167,6 +179,8 @@ export type Env = z.infer<typeof envSchema>;
 const prodRequired = [
   'PROXY_SHARED_SECRET',
   'IP_HASH_SALT',
+  'UPSTASH_REDIS_REST_URL',
+  'UPSTASH_REDIS_REST_TOKEN',
 ] as const satisfies readonly (keyof Env)[];
 
 export function validateEnv(raw: Record<string, unknown>): Env {
@@ -177,6 +191,14 @@ export function validateEnv(raw: Record<string, unknown>): Env {
   }
 
   const env = parsed.data;
+
+  const redisPair = [env.UPSTASH_REDIS_REST_URL, env.UPSTASH_REDIS_REST_TOKEN];
+  if (redisPair.some(Boolean) && !redisPair.every(Boolean)) {
+    throw new Error(
+      'Invalid environment:\n  - UPSTASH_REDIS_REST_URL and ' +
+        'UPSTASH_REDIS_REST_TOKEN must be set together',
+    );
+  }
 
   const missing = prodRequired.filter((key) => env[key] === undefined);
   if (env.NODE_ENV === 'production' && missing.length > 0) {

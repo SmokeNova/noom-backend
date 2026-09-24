@@ -14,6 +14,8 @@ import { DatabaseModule } from './db/database.module';
 import { GovernorModule } from './governor/governor.module';
 import { HealthModule } from './health/health.module';
 import { JobsModule } from './jobs/jobs.module';
+import { MaintenanceGuard } from './maintenance/maintenance.guard';
+import { MaintenanceModule } from './maintenance/maintenance.module';
 import { RateLimitModule } from './ratelimit/ratelimit.module';
 import { SharingModule } from './sharing/sharing.module';
 import { StorageModule } from './storage/storage.module';
@@ -47,6 +49,7 @@ import { ViewsModule } from './views/views.module';
     ConfigModule,
     DatabaseModule,
     CommonModule,
+    MaintenanceModule,
     AuthModule,
     UsersModule,
     StorageModule,
@@ -67,6 +70,9 @@ import { ViewsModule } from './views/views.module';
     // `ProxyGuard` is app-wide on purpose: it is the one control that must not
     // depend on a developer remembering to add it to a new controller (§2.4.4).
     { provide: APP_GUARD, useClass: ProxyGuard },
+    // Run after the proxy secret check so direct callers cannot amplify Redis
+    // reads against the publicly resolvable API deployment.
+    { provide: APP_GUARD, useClass: MaintenanceGuard },
     /**
      * Zod is the only validation layer — deliberately *not* class-validator's
      * `ValidationPipe` as well. Running both would break `createZodDto` classes:
