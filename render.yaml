@@ -31,11 +31,14 @@ services:
     # deploy and roll back a healthy release.
     healthCheckPath: /health/live
 
-    autoDeploy: true
+    # Deploy manually after any required database migration and release checks.
+    autoDeployTrigger: off
 
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: 22.22.0
       # PORT is injected by Render (10000 by default) and must not be pinned
       # here — `main.ts` reads it and binds 0.0.0.0.
       - key: LOG_LEVEL
@@ -51,6 +54,11 @@ services:
       - key: PROXY_SHARED_SECRET
         sync: false
       - key: IP_HASH_SALT
+        sync: false
+      # Maintenance mode is backed by Upstash; both values are required in prod.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
       - key: S3_ENDPOINT
         sync: false
