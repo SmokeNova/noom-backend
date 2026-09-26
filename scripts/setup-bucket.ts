@@ -17,11 +17,12 @@
  *     passes through a 512 MB / 0.1 CPU instance. A cross-origin `PUT` from the
  *     web app is blocked unless the bucket says otherwise.
  *
- *  2. **A lifecycle rule to abort incomplete multipart uploads.** When someone
+ *  2. **Lifecycle rules to remove hidden versions and abort incomplete uploads.** When someone
  *     closes the tab mid-upload, the parts already sent stay in the bucket,
  *     invisible to `ListObjects` but fully billed. B2 does not clean these up on
  *     its own. Without this rule they accumulate forever and quietly eat the
- *     free tier the storage governor is built to protect.
+ *     free tier the storage governor is built to protect. Overwritten and
+ *     soft-deleted object versions also consume storage until removed.
  *
  * This script is deliberately outside `src/`: it is an administrative task run
  * by a human, not application code, which is why it may talk to the AWS SDK
@@ -82,10 +83,11 @@ function buildCorsRules(origins: string[]): CORSRule[] {
 
 const LIFECYCLE_RULES: LifecycleRule[] = [
   {
-    ID: 'abort-incomplete-multipart-uploads',
+    ID: 'cleanup-incomplete-and-old-versions',
     Status: 'Enabled',
     Filter: { Prefix: '' },
     AbortIncompleteMultipartUpload: { DaysAfterInitiation: ABORT_INCOMPLETE_AFTER_DAYS },
+    NoncurrentVersionExpiration: { NoncurrentDays: 1 },
   },
 ];
 

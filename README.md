@@ -157,6 +157,32 @@ Migration `0010_simplify_product_scope.sql` converts retired `restricted` values
 narrows the visibility enum, removes folders/comments/access-grant tables, and drops the retired
 video sharing columns. Apply it before deploying the matching frontend and backend versions.
 
+## Production release on Render
+
+`render.yaml` defines a Free web service in Singapore, pins Node 22, and disables automatic
+deploys so database changes can be applied in a controlled order. Create a Blueprint instance
+from this repository and fill in every `sync: false` value that the production environment
+requires, including both Upstash REST variables. Use Neon's pooled connection string for the
+service. Set `PUBLIC_ORIGIN` to the final HTTPS frontend origin; set the identical
+`PROXY_SHARED_SECRET` on Render and Vercel. Configure a verified Resend sending domain before
+testing email verification and password reset.
+
+For a release with schema changes, make a Neon backup branch, rehearse the migration on a
+separate branch, and run `npm run db:migrate` against the live branch from a local checkout with
+`DATABASE_URL` set to that branch. Verify `drizzle.__drizzle_migrations` and application data,
+then manually deploy the matching backend and frontend commits. Do not run `db:push` on production.
+The existing production database has already applied migrations through `0011` as part of the
+2026-09 pre-release rehearsal and cleanup; re-running the committed migration command is
+idempotent, but still check which migration records are present before each release.
+
+With `PUBLIC_ORIGIN` set to the final domain, run `npm run storage:setup -- https://your-web-origin`
+once from a credentialed local checkout and inspect its output. The script replaces bucket CORS
+and lifecycle configuration, allowing browser GET/PUT/HEAD from the supplied origins while
+deleting noncurrent object versions and unfinished multipart uploads after one day. Keep the
+Backblaze daily caps and alerts configured in its dashboard. Probe `/health/live` from an
+external monitor if the in-process cleanup jobs need to run while the Render Free service would
+otherwise be idle; `/health` touches dependencies and is not the liveness endpoint.
+
 ## Verification
 
 ```bash
