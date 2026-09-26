@@ -7,7 +7,7 @@ import {
   Logger,
   PayloadTooLargeException,
 } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
 import { ErrorReporter } from '../common/observability/error-reporter';
@@ -90,10 +90,26 @@ export class UploadService {
 
     if (!row.uploadId) {
       const { uploadId } = await this.storage.createMultipart(row.storageKey, row.mimeType);
-      await this.db
+      const [opened] = await this.db
         .update(videos)
         .set({ uploadId, status: 'uploading', updatedAt: new Date() })
-        .where(eq(videos.id, videoId));
+        .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
+        .returning();
+      if (!opened) {
+        await this.storage.abortMultipart(row.storageKey, uploadId).catch((error: unknown) => {
+          this.errors.capture(error, {
+            feature: 'upload',
+            operation: 'abort_deleted_upload',
+            level: 'warning',
+            resourceId: videoId,
+          });
+        });
+        await this.governor.release(videoId);
+        throw new ConflictException({
+          error: 'video_deleting',
+          message: 'Recording is being deleted.',
+        });
+      }
       this.logger.log(`Upload ${uploadId} opened for video ${videoId} (${row.sizeBytes} bytes)`);
     }
 
@@ -213,8 +229,15 @@ export class UploadService {
           uploadId: null,
           updatedAt: new Date(),
         })
-        .where(eq(videos.id, videoId))
+        .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
         .returning();
+
+      if (!video) {
+        throw new ConflictException({
+          error: 'video_deleting',
+          message: 'Recording is being deleted.',
+        });
+      }
 
       /**
        * The per-user counter was incremented by the *declared* size at draft
@@ -232,7 +255,12 @@ export class UploadService {
       return video;
     });
 
-    await this.governor.commit(videoId, head.sizeBytes);
+    if (!(await this.governor.commit(videoId, head.sizeBytes))) {
+      throw new ConflictException({
+        error: 'video_deleting',
+        message: 'Recording is being deleted.',
+      });
+    }
     this.logger.log(`Video ${videoId} ready — ${head.sizeBytes} bytes verified`);
 
     return toVideoResponse(
@@ -243,10 +271,9 @@ export class UploadService {
 
   /**
    * Cancels an upload in flight. The draft goes with it: an upload the user
-   * abandoned leaves no video, so the row is soft-deleted, the reservation
-   * released and the quota slot handed back in one call.
+   * abandoned leaves no video. Cleanup keeps its slot until the bucket is empty.
    *
-   * Delegating to `softDelete` rather than repeating its steps is deliberate —
+   * Delegating to `deleteVideo` rather than repeating its steps is deliberate —
    * two places that both decrement the same counters is how accounting drifts.
    */
   async abort(user: SessionUser, videoId: string): Promise<void> {
@@ -258,12 +285,18 @@ export class UploadService {
       });
     }
 
-    await this.videosService.softDelete(user, videoId);
+    await this.videosService.deleteVideo(user, videoId);
   }
 
   /** One presigned PUT for the poster frame produced at finalize (§6.6). */
   async thumbnailUrl(user: SessionUser, videoId: string): Promise<{ url: string }> {
-    await this.videosService.requireOwned(user, videoId);
+    const row = await this.videosService.requireOwned(user, videoId);
+    if (row.status === 'ready') {
+      throw new ConflictException({
+        error: 'upload_already_complete',
+        message: 'This recording is already uploaded.',
+      });
+    }
     const url = await this.storage.signPutUrl(storageKeys.thumbnail(videoId), 'image/jpeg');
     return { url };
   }
@@ -346,7 +379,7 @@ export class UploadService {
       .update(videos)
       .set({ status: 'failed', uploadId: null, updatedAt: new Date() })
       .where(eq(videos.id, row.id));
-    await this.videosService.softDelete(user, row.id);
+    await this.videosService.deleteVideo(user, row.id);
 
     throw new PayloadTooLargeException({
       error: 'video_too_large',

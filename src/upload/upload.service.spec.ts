@@ -41,12 +41,12 @@ function build(row: VideoRow = uploadingRow()) {
 
   const videosService = {
     requireOwned: vi.fn().mockResolvedValue(row),
-    softDelete: vi.fn().mockResolvedValue(undefined),
+    deleteVideo: vi.fn().mockResolvedValue(true),
   };
 
   const governor = {
     admit: vi.fn().mockResolvedValue(undefined),
-    commit: vi.fn().mockResolvedValue(undefined),
+    commit: vi.fn().mockResolvedValue(true),
     release: vi.fn().mockResolvedValue(undefined),
     recordPartMints: vi.fn().mockResolvedValue(undefined),
   };
@@ -191,6 +191,30 @@ describe('UploadService.complete', () => {
     expect(governor.commit).toHaveBeenCalledWith('video-1', 5 * MIB);
   });
 
+  it('cannot restore a video whose deletion started during multipart completion', async () => {
+    const { service, db, governor } = build();
+    db.update.mockImplementationOnce(() => ({
+      set: () => ({ where: () => ({ returning: () => Promise.resolve([]) }) }),
+    }));
+
+    await expect(
+      service.complete(TEST_USER, 'video-1', {
+        parts: allParts,
+        hasThumbnail: false,
+      }),
+    ).rejects.toMatchObject({ status: 409, response: { error: 'video_deleting' } });
+    expect(governor.commit).not.toHaveBeenCalled();
+  });
+
+  it('does not report success if deletion starts before the ledger commit', async () => {
+    const { service, governor } = build();
+    governor.commit.mockResolvedValueOnce(false);
+
+    await expect(
+      service.complete(TEST_USER, 'video-1', { parts: allParts, hasThumbnail: false }),
+    ).rejects.toMatchObject({ status: 409, response: { error: 'video_deleting' } });
+  });
+
   it('refuses a part list with a gap rather than assembling a truncated video', async () => {
     const { service, storage } = build();
 
@@ -243,7 +267,7 @@ describe('UploadService.complete', () => {
     ).rejects.toMatchObject({ status: 413, response: { error: 'video_too_large' } });
 
     expect(storage.delete).toHaveBeenCalledWith(uploadingRow().storageKey);
-    expect(videosService.softDelete).toHaveBeenCalled();
+    expect(videosService.deleteVideo).toHaveBeenCalled();
   });
 
   it('only records a thumbnail it can see in the bucket', async () => {
@@ -263,14 +287,13 @@ describe('UploadService.complete', () => {
 });
 
 describe('UploadService.abort', () => {
-  it('hands the whole draft back rather than leaving a half-uploaded row', async () => {
+  it('routes a cancelled upload through permanent cleanup', async () => {
     const { service, videosService } = build();
 
     await service.abort(TEST_USER, 'video-1');
 
-    // Delegated, not repeated: two places decrementing the same counters is how
-    // quota accounting drifts.
-    expect(videosService.softDelete).toHaveBeenCalledWith(TEST_USER, 'video-1');
+    // The video service retains the slot until the bucket confirms deletion.
+    expect(videosService.deleteVideo).toHaveBeenCalledWith(TEST_USER, 'video-1');
   });
 
   it('refuses to abort an upload that already finished', async () => {
@@ -279,7 +302,16 @@ describe('UploadService.abort', () => {
     await expect(service.abort(TEST_USER as never, 'video-1')).rejects.toMatchObject({
       status: 409,
     });
-    expect(videosService.softDelete).not.toHaveBeenCalled();
+    expect(videosService.deleteVideo).not.toHaveBeenCalled();
+  });
+});
+
+describe('UploadService.thumbnailUrl', () => {
+  it('does not mint a new PUT after the video is ready', async () => {
+    const { service, storage } = build(uploadingRow({ status: 'ready', uploadId: null }));
+
+    await expect(service.thumbnailUrl(TEST_USER, 'video-1')).rejects.toMatchObject({ status: 409 });
+    expect(storage.signPutUrl).not.toHaveBeenCalled();
   });
 });
 

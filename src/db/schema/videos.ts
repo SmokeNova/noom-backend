@@ -78,6 +78,7 @@ export const videos = pgTable(
     uniqueViewCount: integer('unique_view_count').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    // Deletion requested. The row stays as a retry record until B2 is empty.
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
   },
   (t) => [

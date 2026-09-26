@@ -231,6 +231,16 @@ describeIfDb('StorageGovernorService (real Postgres)', () => {
     expect(rows).toHaveLength(0);
   }, 30_000);
 
+  it('does not credit a completed upload after deletion was marked', async () => {
+    const governor = governorWith();
+    const [id] = await seedVideos(1);
+    await governor.admit(id, VIDEO_BYTES);
+    await pool.query(`UPDATE ${testSchema}.videos SET deleted_at = now() WHERE id = $1`, [id]);
+
+    await expect(governor.commit(id, VIDEO_BYTES)).resolves.toBe(false);
+    expect(await ledger()).toEqual({ used: 0, reserved: VIDEO_BYTES });
+  }, 30_000);
+
   it('gives the bytes back on abort and frees the budget for the next upload', async () => {
     const governor = governorWith();
     const ids = await seedVideos(4);

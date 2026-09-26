@@ -6,7 +6,7 @@ export const videoStatus = pgEnum('video_status', [
   'processing', // reserved for future server-side work
   'ready',
   'failed',
-  'deleted', // soft-deleted, object purge pending
+  'deleted', // legacy rows created before permanent deletion was introduced
 ]);
 
 export const visibility = pgEnum('visibility', [

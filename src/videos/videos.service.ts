@@ -12,9 +12,17 @@ import type { SessionUser } from '../auth/auth.service';
 import { QUOTAS } from '../common/constants/quotas';
 import { generateSlug, generateVideoId } from '../common/ids';
 import { DRIZZLE, type Database } from '../db/database.module';
-import { transcripts, userProfile, videos } from '../db/schema';
-import { StorageGovernorService } from '../governor/storage-governor.service';
 import {
+  APP_STATE_ID,
+  appState,
+  transcripts,
+  uploadReservations,
+  userProfile,
+  videoViews,
+  videos,
+} from '../db/schema';
+import {
+  PART_URL_TTL_SEC,
   PLAYBACK_URL_TTL_SEC,
   STORAGE_PROVIDER,
   storageKeys,
@@ -47,7 +55,6 @@ export class VideosService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
-    private readonly governor: StorageGovernorService,
     private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
@@ -154,13 +161,10 @@ export class VideosService {
   async list(user: SessionUser, query: ListVideosQuery): Promise<VideoListPage> {
     const conditions: SQL[] = [
       eq(videos.ownerId, user.id),
-      isNull(videos.deletedAt),
       /**
-       * A soft-deleted row is already excluded by `deletedAt`; this also hides
-       * the `deleted` status, which the purge job sets before the object is
-       * gone. Failed uploads stay visible on purpose — a recording that did not
-       * make it is something the owner should see and be able to clear, not
-       * something that silently vanishes.
+       * Pending deletions remain visible to their owner without a signed URL,
+       * so they can see why a quota slot is still held and retry cleanup.
+       * Legacy `deleted` rows had their counters released already.
        */
       ne(videos.status, 'deleted'),
     ];
@@ -303,8 +307,12 @@ export class VideosService {
     const [updated] = await this.db
       .update(videos)
       .set(patch)
-      .where(eq(videos.id, videoId))
+      .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
       .returning();
+
+    if (!updated) {
+      throw new NotFoundException({ error: 'video_not_found', message: 'Recording not found.' });
+    }
 
     const [response] = await this.withThumbnails([updated]);
     return { ...response, playbackUrl: await this.signPlayback(updated) };
@@ -325,7 +333,7 @@ export class VideosService {
    * written for — this method decides *how* to sign, never *whether* to.
    */
   async signPlayback(row: VideoRow): Promise<string | null> {
-    if (row.status !== 'ready') return null;
+    if (row.deletedAt || row.status !== 'ready') return null;
     return this.storage.signGetUrl(row.storageKey, PLAYBACK_URL_TTL_SEC);
   }
 
@@ -339,7 +347,7 @@ export class VideosService {
    * decided before this is reached, exactly as with playback.
    */
   async signDownload(row: VideoRow): Promise<string | null> {
-    if (row.status !== 'ready') return null;
+    if (row.deletedAt || row.status !== 'ready') return null;
     return this.storage.signDownloadUrl(
       row.storageKey,
       downloadFilename(row.title, row.slug, row.mimeType),
@@ -347,44 +355,123 @@ export class VideosService {
     );
   }
 
-  /**
-   * Soft delete (§8.5). The row is marked and the quota is given back
-   * immediately — the object itself is purged by the sweeper a week later,
-   * which is what makes an undo possible and keeps the UI instant.
-   *
-   * The ledger decrements happen in the same transaction as the mark, per §8.5:
-   * doing it when the object is finally purged would leave a week of budget
-   * held by videos the user has already deleted.
-   */
-  async softDelete(user: SessionUser, videoId: string): Promise<void> {
-    const row = await this.requireOwned(user, videoId);
+  /** Hides access first; only a verified bucket purge can release the slot. */
+  async deleteVideo(user: SessionUser, videoId: string): Promise<boolean> {
+    const [row] = await this.db
+      .select()
+      .from(videos)
+      .where(and(eq(videos.id, videoId), eq(videos.ownerId, user.id)))
+      .limit(1);
+    if (!row) {
+      throw new NotFoundException({ error: 'video_not_found', message: 'Recording not found.' });
+    }
+
+    if (!row.deletedAt) {
+      await this.db.transaction(async (tx) => {
+        const [marked] = await tx
+          .update(videos)
+          .set({ deletedAt: new Date() })
+          .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
+          .returning({ id: videos.id });
+        if (!marked) return;
+        // These rows serve no purpose during storage retry, and cannot be restored.
+        await tx.delete(transcripts).where(eq(transcripts.videoId, videoId));
+        await tx.delete(videoViews).where(eq(videoViews.videoId, videoId));
+      });
+    }
+    return this.finishDeletion(videoId);
+  }
+
+  /** Retryable after a process crash or any partial Backblaze failure. */
+  async finishDeletion(videoId: string): Promise<boolean> {
+    const [row] = await this.db.select().from(videos).where(eq(videos.id, videoId)).limit(1);
+    if (!row) return true;
+    if (!row.deletedAt) return false;
+
+    try {
+      if (row.uploadId) {
+        await this.storage.abortMultipart(row.storageKey, row.uploadId).catch((error: unknown) => {
+          if (!isMissingUpload(error)) throw error;
+        });
+      }
+      if (row.storageKey) await this.storage.delete(row.storageKey);
+      // A thumbnail PUT can exist even when upload completion never saved its key.
+      await this.storage.delete(storageKeys.thumbnail(row.id));
+
+      // URLs issued before deletion can still PUT for 15 minutes. Ready videos
+      // stop receiving thumbnail URLs; their last upload URL predates updatedAt.
+      const safeAfter =
+        row.status === 'ready'
+          ? row.updatedAt.getTime() + PART_URL_TTL_SEC * 1000
+          : row.deletedAt.getTime() + PART_URL_TTL_SEC * 1000;
+      if (row.status !== 'deleted' && Date.now() < safeAfter) {
+        this.scheduleRetry(videoId, safeAfter);
+        return false;
+      }
+
+      // A retry after the URL window lists again and removes any late PUT.
+    } catch (error) {
+      this.errors.capture(error, {
+        feature: 'videos',
+        operation: 'delete_media',
+        level: 'warning',
+        resourceId: row.id,
+      });
+      return false;
+    }
 
     await this.db.transaction(async (tx) => {
-      await tx
-        .update(videos)
-        .set({ status: 'deleted', deletedAt: new Date(), updatedAt: new Date() })
-        .where(eq(videos.id, videoId));
-
+      await tx.select().from(appState).where(eq(appState.id, APP_STATE_ID)).for('update');
+      const [reservation] = await tx
+        .delete(uploadReservations)
+        .where(eq(uploadReservations.videoId, videoId))
+        .returning();
+      const [removed] = await tx.delete(videos).where(eq(videos.id, videoId)).returning();
+      if (!removed) return; // A second retry already finished it.
+      if (reservation) {
+        await tx
+          .update(appState)
+          .set({
+            storageBytesReserved: sql`GREATEST(${appState.storageBytesReserved} - ${reservation.bytes}, 0)`,
+          })
+          .where(eq(appState.id, APP_STATE_ID));
+      }
+      // Old soft-deleted rows had already refunded quota and bytes.
+      if (removed.status === 'deleted') return;
       await tx
         .update(userProfile)
         .set({
           videoCount: sql`GREATEST(${userProfile.videoCount} - 1, 0)`,
-          storageBytes: sql`GREATEST(${userProfile.storageBytes} - ${row.sizeBytes}, 0)`,
+          storageBytes: sql`GREATEST(${userProfile.storageBytes} - ${removed.sizeBytes}, 0)`,
         })
-        .where(eq(userProfile.userId, user.id));
+        .where(eq(userProfile.userId, removed.ownerId));
+      if (removed.status === 'ready') {
+        await tx
+          .update(appState)
+          .set({
+            storageBytesUsed: sql`GREATEST(${appState.storageBytesUsed} - ${removed.sizeBytes}, 0)`,
+          })
+          .where(eq(appState.id, APP_STATE_ID));
+      }
     });
+    return true;
+  }
 
-    /**
-     * Only `ready` bytes were ever added to the global ledger — a draft's are
-     * held as a *reservation*, which is released instead. Decrementing for a
-     * draft would take the same bytes out twice.
-     */
-    if (row.status === 'ready') {
-      await this.governor.recordDeletion(row.sizeBytes);
-    } else {
-      await this.governor.release(videoId);
-      await this.abortDanglingUpload(row);
-    }
+  private scheduleRetry(videoId: string, safeAfter: number): void {
+    const timer = setTimeout(
+      () => {
+        void this.finishDeletion(videoId).catch((error: unknown) => {
+          this.errors.capture(error, {
+            feature: 'videos',
+            operation: 'retry_delete',
+            level: 'warning',
+            resourceId: videoId,
+          });
+        });
+      },
+      Math.max(safeAfter - Date.now(), 1_000),
+    );
+    timer.unref();
   }
 
   /** Shared by upload and playback: 404 rather than 403 for someone else's video. */
@@ -411,36 +498,19 @@ export class VideosService {
       rows.map(async (row) =>
         toVideoResponse(
           row,
-          row.thumbnailKey
+          row.thumbnailKey && !row.deletedAt
             ? await this.storage.signGetUrl(row.thumbnailKey, PLAYBACK_URL_TTL_SEC)
             : null,
         ),
       ),
     );
   }
+}
 
-  /**
-   * Best-effort abort of a multipart upload a deleted draft left behind.
-   *
-   * Failing here must not fail the delete: the sweeper aborts anything older
-   * than a day and the bucket's own lifecycle rule is the backstop, so the cost
-   * of a miss is bounded and temporary — whereas a delete that 500s because the
-   * bucket was briefly unreachable leaves the user with a video they asked us
-   * twice to remove.
-   */
-  private async abortDanglingUpload(row: VideoRow): Promise<void> {
-    if (!row.uploadId) return;
-    try {
-      await this.storage.abortMultipart(row.storageKey, row.uploadId);
-    } catch (error) {
-      this.errors.capture(error, {
-        feature: 'videos',
-        operation: 'abort_dangling_upload',
-        level: 'warning',
-        resourceId: row.id,
-      });
-    }
-  }
+function isMissingUpload(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return candidate.name === 'NoSuchUpload' || candidate.$metadata?.httpStatusCode === 404;
 }
 
 /** `%` and `_` are wildcards in `ILIKE`; a search for "50%" must mean "50%". */

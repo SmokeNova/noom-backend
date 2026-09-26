@@ -7,7 +7,7 @@ import {
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
-  ListObjectsV2Command,
+  ListObjectVersionsCommand,
   PutObjectCommand,
   S3Client,
   UploadPartCommand,
@@ -18,7 +18,7 @@ import type {
   CompletedPart,
   ObjectHead,
   StorageProvider,
-  StoredObject,
+  StoredObjectVersion,
 } from './storage.port';
 import { PART_URL_TTL_SEC, PLAYBACK_URL_TTL_SEC } from './storage.constants';
 
@@ -241,58 +241,85 @@ export class S3StorageProvider implements StorageProvider {
   }
 
   async delete(key: string): Promise<void> {
-    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+    // A key-only DELETE on B2 creates a marker and leaves billed versions behind.
+    // Listing first also makes retries safe after a partial failure.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const versions = (await this.listVersions(key)).filter((version) => version.key === key);
+      if (versions.length === 0) return;
+      for (const version of versions) {
+        await this.client.send(
+          new DeleteObjectCommand({
+            Bucket: this.bucket,
+            Key: key,
+            VersionId: version.versionId,
+          }),
+        );
+      }
+    }
+    if ((await this.listVersions(key)).some((version) => version.key === key)) {
+      throw new Error(`Object versions remain for ${key}`);
+    }
   }
 
   async bucketUsage(): Promise<BucketUsage> {
     let totalBytes = 0;
     let objectCount = 0;
-    let continuationToken: string | undefined;
-
-    do {
-      const page = await this.client.send(
-        new ListObjectsV2Command({
-          Bucket: this.bucket,
-          ContinuationToken: continuationToken,
-          MaxKeys: 1000,
-        }),
-      );
-
-      for (const object of page.Contents ?? []) {
-        totalBytes += object.Size ?? 0;
-        objectCount += 1;
-      }
-      continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
-    } while (continuationToken);
+    for (const version of await this.listVersions('')) {
+      if (version.deleteMarker) continue;
+      totalBytes += version.sizeBytes;
+      objectCount += 1;
+    }
 
     this.logger.debug(`Bucket usage: ${objectCount} objects, ${totalBytes} bytes`);
     return { totalBytes, objectCount };
   }
 
-  async list(prefix: string): Promise<StoredObject[]> {
-    const objects: StoredObject[] = [];
-    let continuationToken: string | undefined;
+  async listVersions(prefix: string): Promise<StoredObjectVersion[]> {
+    const objects: StoredObjectVersion[] = [];
+    let keyMarker: string | undefined;
+    let versionIdMarker: string | undefined;
+    let truncated = true;
 
-    do {
+    while (truncated) {
       const page = await this.client.send(
-        new ListObjectsV2Command({
+        new ListObjectVersionsCommand({
           Bucket: this.bucket,
           Prefix: prefix,
-          ContinuationToken: continuationToken,
+          KeyMarker: keyMarker,
+          VersionIdMarker: versionIdMarker,
           MaxKeys: 1000,
         }),
       );
 
-      for (const object of page.Contents ?? []) {
-        if (!object.Key) continue;
+      for (const object of page.Versions ?? []) {
+        if (!object.Key || !object.VersionId)
+          throw new Error('Object version is missing its key or ID');
         objects.push({
           key: object.Key,
+          versionId: object.VersionId,
+          deleteMarker: false,
           sizeBytes: object.Size ?? 0,
           lastModified: object.LastModified ?? null,
         });
       }
-      continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
-    } while (continuationToken);
+      for (const marker of page.DeleteMarkers ?? []) {
+        if (!marker.Key || !marker.VersionId)
+          throw new Error('Delete marker is missing its key or ID');
+        objects.push({
+          key: marker.Key,
+          versionId: marker.VersionId,
+          deleteMarker: true,
+          sizeBytes: 0,
+          lastModified: marker.LastModified ?? null,
+        });
+      }
+      truncated = page.IsTruncated ?? false;
+      if (!truncated) break;
+      if (!page.NextKeyMarker)
+        throw new Error('Version listing was truncated without a key marker');
+      keyMarker = page.NextKeyMarker;
+      versionIdMarker = page.NextVersionIdMarker;
+    }
 
     return objects;
   }

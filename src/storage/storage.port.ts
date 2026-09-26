@@ -21,6 +21,11 @@ export interface StoredObject {
   lastModified: Date | null;
 }
 
+export interface StoredObjectVersion extends StoredObject {
+  versionId: string;
+  deleteMarker: boolean;
+}
+
 /**
  * The only seam between the app and its object store.
  *
@@ -113,28 +118,16 @@ export interface StorageProvider {
   /** Authoritative object size. The byte ledger is only ever written from this. */
   head(key: string): Promise<ObjectHead | null>;
 
+  /** Permanently removes every data version and delete marker for this exact key. */
   delete(key: string): Promise<void>;
 
   /**
    * Full-bucket walk for the nightly reconcile (§2.6.4 step 5).
    *
-   * The plan reached for Cloudflare's GraphQL Analytics API here, which does not
-   * exist on Backblaze. Summing `ListObjectsV2` is provider-agnostic and needs
-   * no extra credential — the trade-off is one Class C transaction per 1000
-   * objects, which at our object count is free and irrelevant.
+   * Counts all data versions, including hidden ones that still occupy B2 space.
    */
   bucketUsage(): Promise<BucketUsage>;
 
-  /**
-   * Every object under `prefix`.
-   *
-   * Added for the sweeper's avatar orphan hunt (§15.3). The avatar flow mints a
-   * presigned PUT and only adopts the object once it has landed, so a client that
-   * uploads and then walks away leaves an object no row names — invisible to
-   * anything that reads the database, and billed. Listing the prefix and
-   * subtracting the keys the rows *do* name is the only way to see it, and it is
-   * the same shape as the reconcile's answer to "what does the bucket actually
-   * hold": ask the bucket.
-   */
-  list(prefix: string): Promise<StoredObject[]>;
+  /** Includes hidden versions and markers, so orphan cleanup can retry partial deletion. */
+  listVersions(prefix: string): Promise<StoredObjectVersion[]>;
 }
