@@ -62,7 +62,7 @@ describe('HealthController', () => {
 
       expect(report.status).toBe('alive');
       expect(report.service).toBe('noom-api');
-      expect(report.uptimeSec).toBeGreaterThanOrEqual(0);
+      expect(report.uptimeSeconds).toBeGreaterThanOrEqual(0);
       expect(Date.parse(report.timestamp)).not.toBeNaN();
     });
 

@@ -178,6 +178,8 @@ describe('Noom API (e2e)', () => {
     it('reports the process as alive', async () => {
       const res = await request(server()).get('/health/live').expect(200);
       expect(res.body).toMatchObject({ status: 'alive', service: 'noom-api' });
+      expect(res.body.uptimeSeconds).toBeTypeOf('number');
+      expect(res.body).not.toHaveProperty('uptimeSec');
     });
 
     /**
