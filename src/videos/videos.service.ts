@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { and, eq, ilike, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
@@ -18,11 +19,9 @@ import {
   transcripts,
   uploadReservations,
   userProfile,
-  videoViews,
   videos,
 } from '../db/schema';
 import {
-  PART_URL_TTL_SEC,
   PLAYBACK_URL_TTL_SEC,
   STORAGE_PROVIDER,
   storageKeys,
@@ -161,11 +160,8 @@ export class VideosService {
   async list(user: SessionUser, query: ListVideosQuery): Promise<VideoListPage> {
     const conditions: SQL[] = [
       eq(videos.ownerId, user.id),
-      /**
-       * Pending deletions remain visible to their owner without a signed URL,
-       * so they can see why a quota slot is still held and retry cleanup.
-       * Legacy `deleted` rows had their counters released already.
-       */
+      // Legacy soft-deleted rows are never returned to clients.
+      isNull(videos.deletedAt),
       ne(videos.status, 'deleted'),
     ];
 
@@ -355,8 +351,8 @@ export class VideosService {
     );
   }
 
-  /** Hides access first; only a verified bucket purge can release the slot. */
-  async deleteVideo(user: SessionUser, videoId: string): Promise<boolean> {
+  /** Complete the bucket purge before deleting the row and releasing its slot. */
+  async deleteVideo(user: SessionUser, videoId: string): Promise<void> {
     const [row] = await this.db
       .select()
       .from(videos)
@@ -366,50 +362,15 @@ export class VideosService {
       throw new NotFoundException({ error: 'video_not_found', message: 'Recording not found.' });
     }
 
-    if (!row.deletedAt) {
-      await this.db.transaction(async (tx) => {
-        const [marked] = await tx
-          .update(videos)
-          .set({ deletedAt: new Date() })
-          .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
-          .returning({ id: videos.id });
-        if (!marked) return;
-        // These rows serve no purpose during storage retry, and cannot be restored.
-        await tx.delete(transcripts).where(eq(transcripts.videoId, videoId));
-        await tx.delete(videoViews).where(eq(videoViews.videoId, videoId));
-      });
-    }
-    return this.finishDeletion(videoId);
-  }
-
-  /** Retryable after a process crash or any partial Backblaze failure. */
-  async finishDeletion(videoId: string): Promise<boolean> {
-    const [row] = await this.db.select().from(videos).where(eq(videos.id, videoId)).limit(1);
-    if (!row) return true;
-    if (!row.deletedAt) return false;
-
     try {
       if (row.uploadId) {
         await this.storage.abortMultipart(row.storageKey, row.uploadId).catch((error: unknown) => {
           if (!isMissingUpload(error)) throw error;
         });
       }
-      if (row.storageKey) await this.storage.delete(row.storageKey);
       // A thumbnail PUT can exist even when upload completion never saved its key.
       await this.storage.delete(storageKeys.thumbnail(row.id));
-
-      // URLs issued before deletion can still PUT for 15 minutes. Ready videos
-      // stop receiving thumbnail URLs; their last upload URL predates updatedAt.
-      const safeAfter =
-        row.status === 'ready'
-          ? row.updatedAt.getTime() + PART_URL_TTL_SEC * 1000
-          : row.deletedAt.getTime() + PART_URL_TTL_SEC * 1000;
-      if (row.status !== 'deleted' && Date.now() < safeAfter) {
-        this.scheduleRetry(videoId, safeAfter);
-        return false;
-      }
-
-      // A retry after the URL window lists again and removes any late PUT.
+      if (row.storageKey) await this.storage.delete(row.storageKey);
     } catch (error) {
       this.errors.capture(error, {
         feature: 'videos',
@@ -417,7 +378,10 @@ export class VideosService {
         level: 'warning',
         resourceId: row.id,
       });
-      return false;
+      throw new ServiceUnavailableException({
+        error: 'storage_unavailable',
+        message: 'Could not delete the recording. Please try again.',
+      });
     }
 
     await this.db.transaction(async (tx) => {
@@ -454,24 +418,6 @@ export class VideosService {
           .where(eq(appState.id, APP_STATE_ID));
       }
     });
-    return true;
-  }
-
-  private scheduleRetry(videoId: string, safeAfter: number): void {
-    const timer = setTimeout(
-      () => {
-        void this.finishDeletion(videoId).catch((error: unknown) => {
-          this.errors.capture(error, {
-            feature: 'videos',
-            operation: 'retry_delete',
-            level: 'warning',
-            resourceId: videoId,
-          });
-        });
-      },
-      Math.max(safeAfter - Date.now(), 1_000),
-    );
-    timer.unref();
   }
 
   /** Shared by upload and playback: 404 rather than 403 for someone else's video. */

@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeDatabase, queryResult } from '../../test/fake-db';
 import { profileRow, TEST_USER, TEST_VIDEO_ID, videoRow } from '../../test/fixtures';
 import { QUOTAS } from '../common/constants/quotas';
-import { transcripts, videoViews } from '../db/schema';
 import { PLAYBACK_URL_TTL_SEC } from '../storage/storage.constants';
 import type { ListVideosQuery } from './dto/list-videos.dto';
 import { VideosService } from './videos.service';
@@ -214,86 +213,73 @@ describe('VideosService.createDraft', () => {
 });
 
 describe('VideosService.deleteVideo', () => {
-  it('removes transcript, chapters, and view rows when deletion is requested', async () => {
+  it('returns an error and retains the row and quota when Backblaze fails', async () => {
     const { service, db, storage } = build();
-    const active = videoRow();
-    const pending = videoRow({ deletedAt: new Date() });
-    db.select.mockReturnValueOnce(queryResult([active]));
-    db.update.mockReturnValueOnce(queryResult([{ id: active.id }]));
-    db.select.mockReturnValueOnce(queryResult([pending]));
+    const video = videoRow();
+    db.select.mockReturnValueOnce(queryResult([video]));
     storage.delete.mockRejectedValueOnce(new Error('bucket unavailable'));
 
-    await expect(service.deleteVideo(TEST_USER, active.id)).resolves.toBe(false);
-    expect(db.delete).toHaveBeenCalledWith(transcripts);
-    expect(db.delete).toHaveBeenCalledWith(videoViews);
+    await expect(service.deleteVideo(TEST_USER, video.id)).rejects.toMatchObject({ status: 503 });
+    expect(db.delete).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
+  });
+
+  it('retains the playable source when source deletion fails', async () => {
+    const { service, db, storage } = build();
+    const video = videoRow();
+    db.select.mockReturnValueOnce(queryResult([video]));
+    storage.delete
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('bucket unavailable'));
+
+    await expect(service.deleteVideo(TEST_USER, video.id)).rejects.toMatchObject({ status: 503 });
+    expect(storage.delete).toHaveBeenNthCalledWith(1, `thumbs/${video.id}.jpg`);
+    expect(storage.delete).toHaveBeenNthCalledWith(2, video.storageKey);
+    expect(db.delete).not.toHaveBeenCalled();
+  });
+
+  it('purges a recently uploaded recording immediately', async () => {
+    const { service, db, storage } = build();
+    const video = videoRow({ updatedAt: new Date() });
+    db.select.mockReturnValueOnce(queryResult([video]));
+    db.delete.mockReturnValueOnce(queryResult([]));
+    db.delete.mockReturnValueOnce(queryResult([video]));
+
+    await expect(service.deleteVideo(TEST_USER, video.id)).resolves.toBeUndefined();
+    expect(storage.delete).toHaveBeenCalledWith(video.storageKey);
     expect(db.delete).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps the row and quota when Backblaze deletion fails', async () => {
-    const { service, db, storage } = build();
-    const pending = videoRow({ deletedAt: new Date('2026-09-01T00:00:00Z') });
-    db.select.mockReturnValueOnce(queryResult([pending]));
-    db.select.mockReturnValueOnce(queryResult([pending]));
-    storage.delete.mockRejectedValueOnce(new Error('bucket unavailable'));
-
-    await expect(service.deleteVideo(TEST_USER, pending.id)).resolves.toBe(false);
-    expect(db.delete).not.toHaveBeenCalled();
-  });
-
-  it('keeps a recently uploaded recording pending until its PUT URLs expire', async () => {
-    const { service, db, storage } = build();
-    const pending = videoRow({ deletedAt: new Date(), updatedAt: new Date() });
-    db.select.mockReturnValueOnce(queryResult([pending]));
-    db.select.mockReturnValueOnce(queryResult([pending]));
-
-    await expect(service.deleteVideo(TEST_USER, pending.id)).resolves.toBe(false);
-    expect(storage.delete).toHaveBeenCalledWith(pending.storageKey);
-    expect(db.delete).not.toHaveBeenCalled();
   });
 
   it('hard-deletes the row only after the source and thumbnail are purged', async () => {
     const { service, db, storage } = build();
-    const pending = videoRow({ deletedAt: new Date('2026-09-01T00:00:00Z') });
-    db.select.mockReturnValueOnce(queryResult([pending]));
-    db.select.mockReturnValueOnce(queryResult([pending]));
+    const video = videoRow();
+    db.select.mockReturnValueOnce(queryResult([video]));
     db.delete.mockReturnValueOnce(queryResult([])); // no upload reservation for a ready video
-    db.delete.mockReturnValueOnce(queryResult([pending]));
+    db.delete.mockReturnValueOnce(queryResult([video]));
+    storage.delete.mockImplementation(() => {
+      expect(db.delete).not.toHaveBeenCalled();
+      return Promise.resolve();
+    });
 
-    await expect(service.deleteVideo(TEST_USER, pending.id)).resolves.toBe(true);
-    expect(storage.delete).toHaveBeenNthCalledWith(1, pending.storageKey);
-    expect(storage.delete).toHaveBeenNthCalledWith(2, `thumbs/${pending.id}.jpg`);
+    await expect(service.deleteVideo(TEST_USER, video.id)).resolves.toBeUndefined();
+    expect(storage.delete).toHaveBeenNthCalledWith(1, `thumbs/${video.id}.jpg`);
+    expect(storage.delete).toHaveBeenNthCalledWith(2, video.storageKey);
     expect(db.delete).toHaveBeenCalledTimes(2);
   });
 
   it('aborts and releases a draft reservation before removing its row', async () => {
     const { service, db, storage } = build();
-    const pending = videoRow({
+    const video = videoRow({
       status: 'uploading',
       uploadId: 'upload-1',
-      deletedAt: new Date('2026-09-01T00:00:00Z'),
     });
-    db.select.mockReturnValueOnce(queryResult([pending]));
-    db.select.mockReturnValueOnce(queryResult([pending]));
-    db.delete.mockReturnValueOnce(queryResult([{ bytes: pending.sizeBytes }]));
-    db.delete.mockReturnValueOnce(queryResult([pending]));
+    db.select.mockReturnValueOnce(queryResult([video]));
+    db.delete.mockReturnValueOnce(queryResult([{ bytes: video.sizeBytes }]));
+    db.delete.mockReturnValueOnce(queryResult([video]));
 
-    await expect(service.deleteVideo(TEST_USER, pending.id)).resolves.toBe(true);
-    expect(storage.abortMultipart).toHaveBeenCalledWith(pending.storageKey, 'upload-1');
+    await expect(service.deleteVideo(TEST_USER, video.id)).resolves.toBeUndefined();
+    expect(storage.abortMultipart).toHaveBeenCalledWith(video.storageKey, 'upload-1');
     expect(db.delete).toHaveBeenCalledTimes(2);
-  });
-
-  it('never signs a thumbnail for a deletion-pending library item', async () => {
-    const { service, db, storage } = build();
-    db.select.mockReturnValueOnce(
-      queryResult([
-        {
-          video: videoRow({ deletedAt: new Date('2026-09-01T00:00:00Z') }),
-        },
-      ]),
-    );
-    const page = await service.list(TEST_USER, { filter: 'all', limit: 50, sort: 'newest' });
-    expect(page.videos[0]).toMatchObject({ status: 'deleted', thumbnailUrl: null });
-    expect(storage.signGetUrl).not.toHaveBeenCalled();
   });
 });
 

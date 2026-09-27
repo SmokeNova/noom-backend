@@ -29,14 +29,12 @@ describe('StorageSweeperJob — orphaned avatars', () => {
   let job: StorageSweeperJob;
 
   /**
-   * `sweep()` runs four phases in order and the first three read nothing here:
-   * no expired reservations, then two empty selects. The avatar phase is the
-   * fourth, so its `select` is the third one queued.
+   * The abandoned-upload phase reads nothing here, then the avatar phase
+   * selects claimed keys.
    */
   const runSweep = async (objects: StoredObjectVersion[], claimedKeys: string[]) => {
     storage.listVersions.mockResolvedValueOnce(objects);
     fake.select.mockReturnValueOnce(queryResult([])); // abandoned uploads
-    fake.select.mockReturnValueOnce(queryResult([])); // deleted videos to purge
     fake.select.mockReturnValueOnce(queryResult(claimedKeys.map((key) => ({ key }))));
     await job.sweep();
   };
@@ -53,9 +51,7 @@ describe('StorageSweeperJob — orphaned avatars', () => {
       recordDeletion: vi.fn(),
     } as unknown as StorageGovernorService;
 
-    job = new StorageSweeperJob(fake.db, storage as unknown as StorageProvider, governor, {
-      finishDeletion: vi.fn().mockResolvedValue(true),
-    } as never);
+    job = new StorageSweeperJob(fake.db, storage as unknown as StorageProvider, governor);
     vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
   });
@@ -118,6 +114,6 @@ describe('StorageSweeperJob — orphaned avatars', () => {
     await runSweep([], []);
 
     expect(storage.listVersions).toHaveBeenCalledWith('avatars/');
-    expect(fake.select).toHaveBeenCalledTimes(2);
+    expect(fake.select).toHaveBeenCalledTimes(1);
   });
 });

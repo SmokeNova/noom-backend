@@ -7,7 +7,6 @@ import { ErrorReporter } from '../common/observability/error-reporter';
 import { StorageGovernorService } from '../governor/storage-governor.service';
 import { STORAGE_PROVIDER } from '../storage/storage.constants';
 import type { StorageProvider } from '../storage/storage.port';
-import { VideosService } from '../videos/videos.service';
 
 /** Anything still mid-upload after this is abandoned, not slow (§8.2). */
 const ABANDONED_UPLOAD_HOURS = 24;
@@ -44,7 +43,6 @@ export class StorageSweeperJob {
     @Inject(DRIZZLE) private readonly db: Database,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly governor: StorageGovernorService,
-    private readonly videosService: VideosService,
     private readonly errors: ErrorReporter = new ErrorReporter(),
   ) {}
 
@@ -54,11 +52,10 @@ export class StorageSweeperJob {
     try {
       const released = await this.releaseExpiredReservations();
       const aborted = await this.abortAbandonedUploads();
-      const purged = await this.purgeDeletedObjects();
       const avatars = await this.purgeOrphanedAvatars();
       this.logger.log(
         `Storage sweep done — ${released} reservation(s) released, ${aborted} upload(s) aborted, ` +
-          `${purged} object(s) purged, ${avatars} orphaned avatar(s) removed`,
+          `${avatars} orphaned avatar(s) removed`,
       );
     } catch (error) {
       // A throw here would take down the scheduler's next run with it.
@@ -147,32 +144,6 @@ export class StorageSweeperJob {
     }
 
     return stale.length;
-  }
-
-  /**
-   * Retries any deletion that outlived its request or a process restart.
-   */
-  private async purgeDeletedObjects(): Promise<number> {
-    const purgeable = await this.db
-      .select({ id: videos.id })
-      .from(videos)
-      .where(isNotNull(videos.deletedAt));
-
-    let purged = 0;
-    for (const { id } of purgeable) {
-      try {
-        if (await this.videosService.finishDeletion(id)) purged += 1;
-      } catch (error) {
-        this.errors.capture(error, {
-          feature: 'storage',
-          operation: 'purge_recording',
-          level: 'warning',
-          resourceId: id,
-        });
-      }
-    }
-
-    return purged;
   }
 
   /**

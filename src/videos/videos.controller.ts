@@ -10,13 +10,11 @@ import {
   Patch,
   Post,
   Query,
-  Res,
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthGuard } from '../auth/guards/auth.guard';
 import type { SessionUser } from '../auth/auth.service';
-import type { Response } from 'express';
 import { RateLimit } from '../ratelimit/ratelimit.decorator';
 import { RateLimitGuard } from '../ratelimit/ratelimit.guard';
 import { CreateVideoDto } from './dto/create-video.dto';
@@ -81,9 +79,7 @@ export class VideosController {
   async remove(
     @CurrentUser() user: SessionUser,
     @Param('id', ParseUUIDPipe) id: string,
-    @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
-    const finished = await this.videos.deleteVideo(user, id);
-    if (!finished) response.status(HttpStatus.ACCEPTED);
+    await this.videos.deleteVideo(user, id);
   }
 }
