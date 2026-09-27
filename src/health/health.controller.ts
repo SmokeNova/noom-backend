@@ -6,7 +6,7 @@ export interface LivenessReport {
   status: 'alive';
   service: 'noom-api';
   timestamp: string;
-  uptimeSec: number;
+  uptimeSeconds: number;
 }
 
 @Controller('health')
@@ -39,7 +39,7 @@ export class HealthController {
       status: 'alive',
       service: 'noom-api',
       timestamp: new Date().toISOString(),
-      uptimeSec: Math.round(process.uptime()),
+      uptimeSeconds: Math.round(process.uptime()),
     };
   }
 
