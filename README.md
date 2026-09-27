@@ -171,7 +171,12 @@ testing email verification and password reset.
 For a release with schema changes, make a Neon backup branch, rehearse the migration on a
 separate branch, and run `npm run db:migrate` against the live branch from a local checkout with
 `DATABASE_URL` set to that branch. Verify `drizzle.__drizzle_migrations` and application data,
-then manually deploy the matching backend and frontend commits. Do not run `db:push` on production.
+then deploy the matching backend and frontend commits. Backend pull requests run lint and tests.
+Each commit pushed to `main` runs tests, then build, then triggers Render for that exact commit
+through the `RENDER_DEPLOY_HOOK_URL` GitHub Actions secret. Keep Render Auto-Deploy set to Off so
+commits cannot bypass CI. For schema changes, apply and verify the migration before merging the
+matching backend code so Render cannot deploy it ahead of the database change. Do not run `db:push`
+on production.
 The existing production database has already applied migrations through `0011` as part of the
 2026-09 pre-release rehearsal and cleanup; re-running the committed migration command is
 idempotent, but still check which migration records are present before each release.

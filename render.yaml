@@ -31,7 +31,8 @@ services:
     # deploy and roll back a healthy release.
     healthCheckPath: /health/live
 
-    # Deploy manually after any required database migration and release checks.
+    # GitHub Actions runs tests, then build, then triggers a deploy hook for
+    # that exact main commit. Keep Render auto-deploys off to prevent bypassing CI.
     autoDeployTrigger: off
 
     envVars:
