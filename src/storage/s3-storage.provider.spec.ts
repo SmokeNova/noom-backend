@@ -5,7 +5,7 @@ import {
   DeleteObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
-  ListObjectsV2Command,
+  ListObjectVersionsCommand,
 } from '@aws-sdk/client-s3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { S3StorageProvider, type S3StorageOptions } from './s3-storage.provider';
@@ -302,38 +302,87 @@ describe('S3StorageProvider', () => {
     });
   });
 
-  it('deletes an object', async () => {
-    const { provider, send } = build(() => Promise.resolve({}));
+  it('permanently deletes every version and marker for the exact key', async () => {
+    let listing = 0;
+    const { provider, send } = build((command) => {
+      if (command instanceof ListObjectVersionsCommand) {
+        listing += 1;
+        return Promise.resolve(
+          listing === 1
+            ? {
+                Versions: [
+                  { Key: 'thumbs/v1.jpg', VersionId: 'old', Size: 15 },
+                  { Key: 'thumbs/v1.jpg-extra', VersionId: 'other', Size: 20 },
+                  { Key: 'thumbs/v1.jpg', VersionId: 'new', Size: 10 },
+                ],
+                DeleteMarkers: [{ Key: 'thumbs/v1.jpg', VersionId: 'marker' }],
+              }
+            : {},
+        );
+      }
+      return Promise.resolve({});
+    });
     await provider.delete('thumbs/v1.jpg');
-    expect(send.mock.calls[0][0]).toBeInstanceOf(DeleteObjectCommand);
+    const deletions = send.mock.calls
+      .map(([command]) => command)
+      .filter((command) => command instanceof DeleteObjectCommand);
+    expect(deletions.map((command) => command.input.VersionId)).toEqual(['old', 'new', 'marker']);
+    expect(deletions.every((command) => command.input.Key === 'thumbs/v1.jpg')).toBe(true);
+  });
+
+  it('keeps a partial deletion retryable', async () => {
+    const { provider } = build((command) => {
+      if (command instanceof ListObjectVersionsCommand)
+        return Promise.resolve({ Versions: [{ Key: 'k', VersionId: 'v1' }] });
+      return Promise.reject(new Error('B2 unavailable'));
+    });
+    await expect(provider.delete('k')).rejects.toThrow('B2 unavailable');
   });
 
   describe('bucketUsage', () => {
     it('sums a single page', async () => {
       const { provider, send } = build(() =>
-        Promise.resolve({ Contents: [{ Size: 100 }, { Size: 250 }], IsTruncated: false }),
+        Promise.resolve({
+          Versions: [
+            { Key: 'a', VersionId: 'v1', Size: 100 },
+            { Key: 'a', VersionId: 'v2', Size: 250 },
+          ],
+          DeleteMarkers: [{ Key: 'a', VersionId: 'm1' }],
+          IsTruncated: false,
+        }),
       );
 
       await expect(provider.bucketUsage()).resolves.toEqual({ totalBytes: 350, objectCount: 2 });
-      expect(send.mock.calls[0][0]).toBeInstanceOf(ListObjectsV2Command);
+      expect(send.mock.calls[0][0]).toBeInstanceOf(ListObjectVersionsCommand);
     });
 
     it('follows the continuation token across pages', async () => {
       // The reconcile job is the outer safety net for the storage budget; if it
       // stopped after 1000 objects it would under-report and never trip.
       const pages = [
-        { Contents: [{ Size: 1000 }], IsTruncated: true, NextContinuationToken: 'page-2' },
-        { Contents: [{ Size: 2000 }], IsTruncated: true, NextContinuationToken: 'page-3' },
-        { Contents: [{ Size: 3000 }], IsTruncated: false },
+        {
+          Versions: [{ Key: 'a', VersionId: 'v1', Size: 1000 }],
+          IsTruncated: true,
+          NextKeyMarker: 'a',
+          NextVersionIdMarker: 'v1',
+        },
+        {
+          Versions: [{ Key: 'b', VersionId: 'v2', Size: 2000 }],
+          IsTruncated: true,
+          NextKeyMarker: 'b',
+          NextVersionIdMarker: 'v2',
+        },
+        { Versions: [{ Key: 'c', VersionId: 'v3', Size: 3000 }], IsTruncated: false },
       ];
       let call = 0;
       const { provider, send } = build(() => Promise.resolve(pages[call++]));
 
       await expect(provider.bucketUsage()).resolves.toEqual({ totalBytes: 6000, objectCount: 3 });
       expect(send).toHaveBeenCalledTimes(3);
-      expect((send.mock.calls[1][0] as ListObjectsV2Command).input.ContinuationToken).toBe(
-        'page-2',
-      );
+      expect((send.mock.calls[1][0] as ListObjectVersionsCommand).input).toMatchObject({
+        KeyMarker: 'a',
+        VersionIdMarker: 'v1',
+      });
     });
 
     it('reports zero for an empty bucket', async () => {
@@ -343,7 +392,13 @@ describe('S3StorageProvider', () => {
 
     it('counts an object with no reported size without corrupting the total', async () => {
       const { provider } = build(() =>
-        Promise.resolve({ Contents: [{ Size: 100 }, {}], IsTruncated: false }),
+        Promise.resolve({
+          Versions: [
+            { Key: 'a', VersionId: 'v1', Size: 100 },
+            { Key: 'b', VersionId: 'v2' },
+          ],
+          IsTruncated: false,
+        }),
       );
       await expect(provider.bucketUsage()).resolves.toEqual({ totalBytes: 100, objectCount: 2 });
     });

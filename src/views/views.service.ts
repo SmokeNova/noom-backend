@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { Request, Response } from 'express';
 import type { SessionUser } from '../auth/auth.service';
 import { DRIZZLE, type Database } from '../db/database.module';
@@ -132,6 +132,20 @@ export class ViewsService {
       .limit(1);
 
     const created = await this.db.transaction(async (tx) => {
+      const [active] = await tx
+        .update(videos)
+        .set({
+          viewCount: sql`${videos.viewCount} + 1`,
+          uniqueViewCount: ever
+            ? sql`${videos.uniqueViewCount}`
+            : sql`${videos.uniqueViewCount} + 1`,
+        })
+        .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
+        .returning({ id: videos.id });
+      if (!active) {
+        throw new NotFoundException({ error: 'video_not_found', message: 'Recording not found.' });
+      }
+
       const [row] = await tx
         .insert(videoViews)
         .values({
@@ -142,16 +156,6 @@ export class ViewsService {
           country: identity.country,
         })
         .returning({ id: videoViews.id });
-
-      await tx
-        .update(videos)
-        .set({
-          viewCount: sql`${videos.viewCount} + 1`,
-          uniqueViewCount: ever
-            ? sql`${videos.uniqueViewCount}`
-            : sql`${videos.uniqueViewCount} + 1`,
-        })
-        .where(eq(videos.id, videoId));
 
       return row;
     });

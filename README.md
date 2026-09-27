@@ -36,7 +36,8 @@ Large recording bytes also avoid both application servers:
 2. this API reserves global storage budget and returns multipart signed URLs;
 3. the browser uploads parts directly to the bucket;
 4. the API verifies the stored object and commits the upload;
-5. scheduled jobs clean up abandoned uploads, soft-deleted media, and accounting drift.
+5. deletion permanently removes all object versions before releasing quota; scheduled jobs retry
+   interrupted media cleanup, abandon expired uploads, and reconcile accounting drift.
 
 Transcription is optional. The browser extracts audio locally and sends only that smaller audio
 blob to the transcript endpoint. A deployment without `GENAI_API_KEY` remains fully usable for

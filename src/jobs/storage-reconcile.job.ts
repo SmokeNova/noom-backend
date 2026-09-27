@@ -20,7 +20,7 @@ const DRIFT_ALERT_BYTES = 100 * 1024 * 1024;
  * **This job must not share code with the ledger it audits.** That is the whole
  * point of it — a reconcile built on the governor's own accounting would agree
  * with the governor by construction and catch nothing. So the bucket's real size
- * comes from `bucketUsage()`, a full `ListObjectsV2` walk, and the comparison
+ * comes from `bucketUsage()`, a full version listing, and the comparison
  * is arithmetic done here.
  *
  * The plan reached for Cloudflare's GraphQL Analytics API

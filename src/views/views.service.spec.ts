@@ -24,6 +24,7 @@ const res = () => ({ cookie: vi.fn() }) as unknown as Response;
 
 function build() {
   const db = fakeDatabase();
+  db.update.mockReturnValue(queryResult([{ id: videoRow().id }]));
   const videos = {
     requireOwned: vi.fn().mockResolvedValue(videoRow()),
   } as unknown as VideosService;
@@ -63,6 +64,17 @@ describe('ViewsService', () => {
         anonId: ANON,
         viewerId: null,
       });
+    });
+
+    it('does not recreate analytics after deletion begins', async () => {
+      ctx.db.select.mockReturnValueOnce(queryResult([]));
+      ctx.db.select.mockReturnValueOnce(queryResult([]));
+      ctx.db.update.mockReturnValueOnce(queryResult([]));
+
+      await expect(ctx.service.start(access(), null, req(), res())).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(ctx.db.insert).not.toHaveBeenCalled();
     });
 
     it('stores a hashed ip and never the address', async () => {

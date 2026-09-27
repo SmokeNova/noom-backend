@@ -9,7 +9,7 @@ import {
   ServiceUnavailableException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   TRANSCRIPTION_PROVIDER,
   TranscriptionError,
@@ -181,7 +181,6 @@ export class TranscriptsService {
       });
     }
 
-    this.inFlight += 1;
     const [marked] = await this.db
       .update(videos)
       .set({
@@ -190,8 +189,15 @@ export class TranscriptsService {
         transcriptError: null,
         updatedAt: new Date(),
       })
-      .where(eq(videos.id, videoId))
+      .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
       .returning();
+    if (!marked) {
+      throw new ConflictException({
+        error: 'video_deleting',
+        message: 'Recording is being deleted.',
+      });
+    }
+    this.inFlight += 1;
 
     /**
      * Deliberately not awaited. `void` rather than a bare call so the lint rule
@@ -259,7 +265,23 @@ export class TranscriptsService {
 
       const text = result.segments.map((s) => s.text).join(' ');
 
-      await this.db.transaction(async (tx) => {
+      const saved = await this.db.transaction(async (tx) => {
+        // Lock the video before writing transcript content. A concurrent delete
+        // either waits and removes this row, or wins and makes this update a no-op.
+        const [active] = await tx
+          .update(videos)
+          .set({
+            transcriptStatus: 'ready',
+            transcriptStartedAt: null,
+            transcriptError: null,
+            summary: result.summary,
+            aiTitleSuggested: result.title,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(videos.id, video.id), isNull(videos.deletedAt)))
+          .returning({ id: videos.id });
+        if (!active) return false;
+
         await tx
           .insert(transcripts)
           .values({
@@ -290,24 +312,6 @@ export class TranscriptsService {
             },
           });
 
-        await tx
-          .update(videos)
-          .set({
-            transcriptStatus: 'ready',
-            transcriptStartedAt: null,
-            transcriptError: null,
-            summary: result.summary,
-            /**
-             * The title is *suggested* and never applied (§12.3). The owner may
-             * have typed one before pressing generate, and silently replacing it
-             * would be the one thing a transcript feature must not do to a
-             * library. `POST /videos/:id/ai-metadata` is where a click accepts it.
-             */
-            aiTitleSuggested: result.title,
-            updatedAt: new Date(),
-          })
-          .where(eq(videos.id, video.id));
-
         /**
          * The quota is spent **here**, on success, and in the same transaction
          * as the row it paid for.
@@ -328,7 +332,10 @@ export class TranscriptsService {
           .update(userProfile)
           .set({ transcriptCount: sql`${userProfile.transcriptCount} + 1` })
           .where(eq(userProfile.userId, userId));
+        return true;
       });
+
+      if (!saved) return;
 
       this.logger.log(
         `Transcript ready for ${video.id} — ${result.segments.length} segment(s), ` +
@@ -406,8 +413,15 @@ export class TranscriptsService {
         aiTitleSuggested: null,
         updatedAt: new Date(),
       })
-      .where(eq(videos.id, videoId))
+      .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)))
       .returning();
+
+    if (!updated) {
+      throw new ConflictException({
+        error: 'video_deleting',
+        message: 'Recording is being deleted.',
+      });
+    }
 
     return { title: updated.title };
   }
@@ -430,7 +444,7 @@ export class TranscriptsService {
         transcriptError: code,
         updatedAt: new Date(),
       })
-      .where(eq(videos.id, videoId));
+      .where(and(eq(videos.id, videoId), isNull(videos.deletedAt)));
   }
 }
 

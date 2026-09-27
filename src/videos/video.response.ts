@@ -77,7 +77,7 @@ export function toVideoResponse(
     slug: row.slug,
     title: row.title,
     description: row.description,
-    status: row.status,
+    status: row.deletedAt ? 'deleted' : row.status,
     visibility: row.visibility,
     durationMs: row.durationMs,
     sizeBytes: row.sizeBytes,

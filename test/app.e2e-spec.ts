@@ -590,6 +590,7 @@ describe('Noom API (e2e)', () => {
       db.select.mockReturnValueOnce(queryResult([readyVideo()])); // guard
       db.select.mockReturnValueOnce(queryResult([])); // nothing in 24 h
       db.select.mockReturnValueOnce(queryResult([])); // never watched
+      db.update.mockReturnValueOnce(queryResult([{ id: VIDEO_ID }])); // still active
       db.insert.mockReturnValueOnce(queryResult([{ id: 'a1111111-2222-4333-8444-555555555555' }]));
 
       const res = await post(`/watch/${SLUG}/views`).expect(201);

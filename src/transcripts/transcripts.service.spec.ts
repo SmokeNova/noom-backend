@@ -71,6 +71,18 @@ describe('TranscriptsService.start', () => {
     await settle();
   });
 
+  it('discards a provider result when the recording was deleted meanwhile', async () => {
+    ctx.fake.update.mockReset();
+    ctx.fake.update.mockReturnValueOnce(queryResult([generatingRow()]));
+    ctx.fake.update.mockReturnValueOnce(queryResult([]));
+
+    await ctx.service.start(TEST_USER, TEST_VIDEO_ID, AUDIO, 'audio/ogg');
+    await settle();
+
+    expect(ctx.fake.insert).not.toHaveBeenCalled();
+    expect(ctx.fake.update).toHaveBeenCalledTimes(2);
+  });
+
   it('strips codec parameters off the content type before checking it', async () => {
     await ctx.service.start(TEST_USER, TEST_VIDEO_ID, AUDIO, 'audio/ogg; codecs=opus');
     await settle();

@@ -23,7 +23,7 @@ function build() {
     release: vi.fn().mockResolvedValue(undefined),
   };
 
-  const service = new VideosService(db.db, storage as never, governor as never);
+  const service = new VideosService(db.db, storage as never);
 
   return { service, db, storage, governor };
 }
@@ -81,6 +81,16 @@ describe('VideosService.getOwned', () => {
     const { service, storage } = build();
 
     await expect(service.signDownload(videoRow({ status: 'uploading' }))).resolves.toBeNull();
+    expect(storage.signDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('does not sign an already loaded video once deletion is marked', async () => {
+    const { service, storage } = build();
+    const deleting = videoRow({ deletedAt: new Date() });
+
+    await expect(service.signPlayback(deleting)).resolves.toBeNull();
+    await expect(service.signDownload(deleting)).resolves.toBeNull();
+    expect(storage.signGetUrl).not.toHaveBeenCalled();
     expect(storage.signDownloadUrl).not.toHaveBeenCalled();
   });
 
@@ -199,6 +209,77 @@ describe('VideosService.createDraft', () => {
     await expect(
       service.createDraft(TEST_USER, { ...input, mimeType: 'video/quicktime' }),
     ).rejects.toMatchObject({ status: 415, response: { error: 'unsupported_container' } });
+  });
+});
+
+describe('VideosService.deleteVideo', () => {
+  it('returns an error and retains the row and quota when Backblaze fails', async () => {
+    const { service, db, storage } = build();
+    const video = videoRow();
+    db.select.mockReturnValueOnce(queryResult([video]));
+    storage.delete.mockRejectedValueOnce(new Error('bucket unavailable'));
+
+    await expect(service.deleteVideo(TEST_USER, video.id)).rejects.toMatchObject({ status: 503 });
+    expect(db.delete).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
+  });
+
+  it('retains the playable source when source deletion fails', async () => {
+    const { service, db, storage } = build();
+    const video = videoRow();
+    db.select.mockReturnValueOnce(queryResult([video]));
+    storage.delete
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('bucket unavailable'));
+
+    await expect(service.deleteVideo(TEST_USER, video.id)).rejects.toMatchObject({ status: 503 });
+    expect(storage.delete).toHaveBeenNthCalledWith(1, `thumbs/${video.id}.jpg`);
+    expect(storage.delete).toHaveBeenNthCalledWith(2, video.storageKey);
+    expect(db.delete).not.toHaveBeenCalled();
+  });
+
+  it('purges a recently uploaded recording immediately', async () => {
+    const { service, db, storage } = build();
+    const video = videoRow({ updatedAt: new Date() });
+    db.select.mockReturnValueOnce(queryResult([video]));
+    db.delete.mockReturnValueOnce(queryResult([]));
+    db.delete.mockReturnValueOnce(queryResult([video]));
+
+    await expect(service.deleteVideo(TEST_USER, video.id)).resolves.toBeUndefined();
+    expect(storage.delete).toHaveBeenCalledWith(video.storageKey);
+    expect(db.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it('hard-deletes the row only after the source and thumbnail are purged', async () => {
+    const { service, db, storage } = build();
+    const video = videoRow();
+    db.select.mockReturnValueOnce(queryResult([video]));
+    db.delete.mockReturnValueOnce(queryResult([])); // no upload reservation for a ready video
+    db.delete.mockReturnValueOnce(queryResult([video]));
+    storage.delete.mockImplementation(() => {
+      expect(db.delete).not.toHaveBeenCalled();
+      return Promise.resolve();
+    });
+
+    await expect(service.deleteVideo(TEST_USER, video.id)).resolves.toBeUndefined();
+    expect(storage.delete).toHaveBeenNthCalledWith(1, `thumbs/${video.id}.jpg`);
+    expect(storage.delete).toHaveBeenNthCalledWith(2, video.storageKey);
+    expect(db.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts and releases a draft reservation before removing its row', async () => {
+    const { service, db, storage } = build();
+    const video = videoRow({
+      status: 'uploading',
+      uploadId: 'upload-1',
+    });
+    db.select.mockReturnValueOnce(queryResult([video]));
+    db.delete.mockReturnValueOnce(queryResult([{ bytes: video.sizeBytes }]));
+    db.delete.mockReturnValueOnce(queryResult([video]));
+
+    await expect(service.deleteVideo(TEST_USER, video.id)).resolves.toBeUndefined();
+    expect(storage.abortMultipart).toHaveBeenCalledWith(video.storageKey, 'upload-1');
+    expect(db.delete).toHaveBeenCalledTimes(2);
   });
 });
 

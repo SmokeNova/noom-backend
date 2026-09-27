@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, eq, gt, isNull, lt, sql, sum } from 'drizzle-orm';
+import { eq, gt, lt, sql, sum } from 'drizzle-orm';
 import { QUOTAS } from '../common/constants/quotas';
 import { ErrorReporter } from '../common/observability/error-reporter';
 import type { Env } from '../config/env.schema';
@@ -134,9 +134,18 @@ export class StorageGovernorService {
    * rather than reading the reservation's declared size: the declared size was a
    * client's claim and the ledger does not record claims.
    */
-  async commit(videoId: string, verifiedBytes: number): Promise<void> {
-    await this.db.transaction(async (tx) => {
+  async commit(videoId: string, verifiedBytes: number): Promise<boolean> {
+    const committed = await this.db.transaction(async (tx) => {
       await tx.select().from(appState).where(eq(appState.id, APP_STATE_ID)).for('update');
+
+      // The video update and ledger commit are separate transactions. Hold its
+      // row lock so deletion cannot finish between this check and the credit.
+      const [video] = await tx
+        .select({ deletedAt: videos.deletedAt })
+        .from(videos)
+        .where(eq(videos.id, videoId))
+        .for('update');
+      if (!video || video.deletedAt) return false;
 
       const [reservation] = await tx
         .delete(uploadReservations)
@@ -161,9 +170,11 @@ export class StorageGovernorService {
             : {}),
         })
         .where(eq(appState.id, APP_STATE_ID));
+      return true;
     });
 
-    await this.warnIfNearBudget();
+    if (committed) await this.warnIfNearBudget();
+    return committed;
   }
 
   /**
@@ -363,7 +374,7 @@ export class StorageGovernorService {
       const [used] = await tx
         .select({ total: sum(videos.sizeBytes) })
         .from(videos)
-        .where(and(isNull(videos.deletedAt), eq(videos.status, 'ready')));
+        .where(eq(videos.status, 'ready'));
 
       /**
        * Avatars are objects in the same bucket, so they are rows in the same
