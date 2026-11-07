@@ -19,6 +19,11 @@ import { account, session, user, verification } from './auth';
 const authTables = getAuthTables({
   emailAndPassword: { enabled: false },
   socialProviders: { google: { clientId: 'x', clientSecret: 'y' } },
+  session: {
+    additionalFields: {
+      supportGrantId: { type: 'string', required: false, input: false },
+    },
+  },
 });
 
 /** Better Auth field names are camelCase; our columns are snake_case. */
