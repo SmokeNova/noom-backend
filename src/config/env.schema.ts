@@ -74,6 +74,10 @@ export const envSchema = z.object({
   // ── Same-origin proxy (§2.4.4) ───────────────────────────────────────────
   // Shared with the web app; the ProxyGuard rejects requests without it.
   PROXY_SHARED_SECRET: z.string().min(16).optional(),
+  NOOM_ADMIN_SECRET: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 
   // Emergency maintenance flag (Upstash Redis). The application only reads it.
   UPSTASH_REDIS_REST_URL: z.url().startsWith('https://').optional(),

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { TRANSCRIPTION_PROVIDER, type TranscriptionProvider } from '../ai/ai.port';
 import type { SessionUser } from '../auth/auth.service';
+import { supportMediaTtl } from '../auth/support/support-session';
 import { ErrorReporter } from '../common/observability/error-reporter';
 import { AVATAR, QUOTAS } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
@@ -29,6 +30,7 @@ import { loadUserProfile, type UserProfileRow } from './user-profile.repository'
  * trip and free of anything expensive.
  */
 export interface MeResponse {
+  supportSession?: { expiresAt: string; remainingMs: number };
   user: {
     id: string;
     email: string;
@@ -347,7 +349,10 @@ export class UsersService {
       },
       profile: {
         displayName: profile.displayName,
-        avatarUrl: await this.signAvatar(profile.avatarKey),
+        avatarUrl: await this.signAvatar(
+          profile.avatarKey,
+          supportMediaTtl(user, AVATAR.getUrlTtlSec),
+        ),
         defaultVisibility: profile.defaultVisibility,
         transcriptsEnabled: profile.transcriptsEnabled,
       },
@@ -365,6 +370,12 @@ export class UsersService {
       },
       uploadsEnabled,
       aiEnabled: this.ai.enabled,
+      ...(user.supportSession && {
+        supportSession: {
+          expiresAt: user.supportSession.expiresAt.toISOString(),
+          remainingMs: Math.max(0, user.supportSession.expiresAt.getTime() - Date.now()),
+        },
+      }),
     };
   }
 
@@ -377,10 +388,10 @@ export class UsersService {
    * be produced is a missing picture, not a failed session check, and the whole
    * app hangs off this response.
    */
-  private async signAvatar(key: string | null): Promise<string | null> {
-    if (!key) return null;
+  private async signAvatar(key: string | null, ttl: number): Promise<string | null> {
+    if (!key || !ttl) return null;
     try {
-      return await this.storage.signGetUrl(key, AVATAR.getUrlTtlSec);
+      return await this.storage.signGetUrl(key, ttl);
     } catch (error) {
       this.errors.capture(error, {
         feature: 'profile',

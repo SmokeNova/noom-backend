@@ -5,6 +5,7 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AUTH_BASE_PATH } from './auth/auth.constants';
+import { ADMIN_SUPPORT_PATH } from './auth/support/support-signature';
 import { requestIdMiddleware } from './common/request-id.middleware';
 import { MAX_AUDIO_BYTES } from './transcripts/transcripts.constants';
 
@@ -100,11 +101,16 @@ function installBodyParsers(app: INestApplication): void {
    * the backstop for anything genuinely enormous.
    */
   const raw = express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES + 1 });
+  const signedJson = express.raw({ type: 'application/json', limit: '2kb', inflate: false });
   const json = express.json({ limit: '256kb' });
   const urlencoded = express.urlencoded({ extended: true, limit: '256kb' });
 
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
-    isTranscriptAudioUpload(req.method, req.url) ? raw(req, res, next) : next(),
+    req.method === 'POST' && ADMIN_SUPPORT_PATH.test(req.path)
+      ? signedJson(req, res, next)
+      : isTranscriptAudioUpload(req.method, req.url)
+        ? raw(req, res, next)
+        : next(),
   );
 
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
