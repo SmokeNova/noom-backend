@@ -1,221 +1,95 @@
 # Noom API
 
-The NestJS backend for Noom, a focused Loom-style portfolio project. It owns authentication,
-recording metadata, direct-to-object-storage upload coordination, simple private/link sharing,
-transcripts, view analytics, quotas, and operational storage safeguards.
+The NestJS backend for [Noom](https://noom.maazimran.dev/), a Loom-style screen recorder I built
+as a portfolio project. The web app lives in
+[noom-frontend](https://github.com/SmokeNova/noom-frontend).
 
-Noom intentionally has two recording visibility states:
+This service owns authentication, recording metadata, upload coordination, link sharing, AI
+transcripts, view analytics, quotas and storage safeguards.
 
-- `private` — only the owner can read or play the recording;
-- `link` — anyone holding the unlisted slug can read and play it.
+## Highlights
 
-Folders, comments, per-email grants, recording passwords, and expiring share links are deliberately
-outside the project scope. Account passwords remain protected with Argon2id through Better Auth.
+- **Multipart signed uploads.** The API hands out short-lived signed URLs, so video bytes go
+  straight to S3-compatible storage (Backblaze B2) and never through this server.
+- **Storage governor.** A transactional reservation ledger keeps concurrent uploads under a global
+  storage budget, with per-user quotas, a kill switch, and cleanup jobs for abandoned uploads and
+  deleted media.
+- **AI transcripts.** Google Gemini generates transcripts, chapters, summaries and title
+  suggestions. The feature turns itself off cleanly when no API key is set.
+- **Private by default.** The API sits behind the frontend's proxy and rejects requests without
+  the shared secret. Private and missing recordings return identical responses.
+- **Privacy-aware analytics.** View counts use a salted, rotating IP hash; raw IPs are never stored.
+- **Operational features.** In-process rate limiting, a Redis-backed maintenance switch, liveness
+  and readiness checks, and Sentry with request data scrubbed.
 
-## Stack
+## Tech stack
 
-- NestJS 11 and Express 5
-- PostgreSQL with Drizzle ORM and migrations
-- Better Auth with email/password sessions
-- Argon2id password hashing
-- S3-compatible object storage with multipart signed uploads
-- Google Gemini for optional transcripts, chapters, summaries, and title suggestions
-- Vitest, Supertest, and optional real-Postgres integration tests
-- Sentry for optional production error reporting
-- Upstash Redis for the backend-authoritative emergency maintenance flag
+| Area      | Choice                                                     |
+| --------- | ---------------------------------------------------------- |
+| Framework | NestJS 11 on Express 5, TypeScript                         |
+| Data      | PostgreSQL (Neon), Drizzle ORM with committed migrations   |
+| Auth      | Better Auth, email and password, Argon2id                  |
+| Storage   | S3-compatible object storage (Backblaze B2), AWS SDK v3    |
+| AI        | Google Gemini                                              |
+| Infra     | Render (Blueprint in `render.yaml`), Upstash Redis, Resend |
+| Quality   | Vitest, Supertest e2e, real-Postgres integration tests, CI |
 
-## Request architecture
+## Project structure
 
-The browser does not call this service directly. The Next.js frontend proxies same-origin
-`/api/*` requests to this API and includes `PROXY_SHARED_SECRET`. This keeps browser cookies
-first-party and lets the API reject requests that bypass the frontend proxy.
+```
+src/
+  auth/          Better Auth setup and session guards
+  videos/        recording CRUD and visibility
+  upload/        multipart signed-URL flow
+  storage/       S3 client and object lifecycle
+  governor/      global storage budget and quotas
+  transcripts/   transcript jobs
+  ai/            Gemini provider
+  sharing/       public link access
+  views/         analytics
+  jobs/          scheduled cleanup
+  maintenance/   maintenance switch
+  health/        liveness and readiness
+```
 
-Large recording bytes also avoid both application servers:
+## Running locally
 
-1. the authenticated frontend creates a recording draft;
-2. this API reserves global storage budget and returns multipart signed URLs;
-3. the browser uploads parts directly to the bucket;
-4. the API verifies the stored object and commits the upload;
-5. deletion permanently removes all object versions before releasing quota; scheduled jobs retry
-   interrupted media cleanup, abandon expired uploads, and reconcile accounting drift.
-
-Transcription is optional. The browser extracts audio locally and sends only that smaller audio
-blob to the transcript endpoint. A deployment without `GENAI_API_KEY` remains fully usable for
-recording, playback, sharing, and analytics.
-
-## Main API surfaces
-
-All authenticated routes require the session resolved by Better Auth.
-
-| Surface     | Routes                                                                           |
-| ----------- | -------------------------------------------------------------------------------- |
-| Auth        | `/auth/*`                                                                        |
-| Profile     | `GET /me`, `POST /me/onboarding`, `PATCH /me/preferences`, profile/avatar routes |
-| Library     | `GET /videos`, `POST /videos`, `GET/PATCH/DELETE /videos/:id`                    |
-| Upload      | `/videos/:id/upload/*`, `/videos/:id/thumbnail-url`                              |
-| Sharing     | `GET /watch/:slug`, playback, download, transcript, and view-session routes      |
-| AI          | owner transcript generation and AI-title decision routes                         |
-| Analytics   | `GET /videos/:id/analytics` and view heartbeats                                  |
-| Operations  | health checks and operator-only storage state/kill-switch routes                 |
-| Maintenance | status/SSE endpoints; a global guard returns 503 while the flag is enabled       |
-
-The public access guard has one intentionally small rule set:
-
-- an owner can access either visibility;
-- an anonymous or signed-in viewer can access a ready `link` recording;
-- every other public read returns the same not-found response.
-
-This avoids exposing whether a guessed private slug exists.
-
-## Product defaults
-
-Onboarding persists two settings on `user_profile`:
-
-- `default_visibility` (`private` or `link`);
-- `transcripts_enabled`, which defaults to `false` for new accounts.
-
-When no AI provider is configured, onboarding skips the transcript step and persists that default
-as off. The recording and sharing product remains fully usable.
-
-`POST /videos` consumes the visibility default. The frontend uses the transcript preference after
-upload when deciding whether to submit extracted audio. Both settings are also editable through
-`PATCH /me/preferences` and therefore follow the account across devices.
-
-## Error reporting
-
-Sentry is optional and only sends events in production when `SENTRY_DSN` is set. Unhandled request
-failures are reported once at the global exception filter; caught background-job, storage-cleanup,
-profile-media, and transcript-provider failures use the shared `ErrorReporter`. Expected 4xx
-refusals, named capacity/kill-switch responses, and ordinary health-probe failures are not sent.
-
-Telemetry never includes request bodies, cookies, authorization headers, email addresses,
-recording titles/descriptions, transcript content, signed URLs, or storage keys. `SENTRY_RELEASE`
-is optional and performance tracing defaults to a 5% sample through
-`SENTRY_TRACES_SAMPLE_RATE=0.05`.
-
-## Quotas and storage safety
-
-The portfolio deployment is intentionally bounded:
-
-- 10 recordings per user;
-- 5 minutes per recording;
-- 150 MiB maximum object size;
-- 10 transcript generations per user;
-- 8 GiB global storage budget by default.
-
-Client checks are user experience; this API is the enforcement point. Storage admission uses a
-transactional reservation ledger so concurrent uploads cannot collectively cross the global
-budget. A kill switch stops new bytes while keeping existing playback and links online.
-
-## Local development
-
-Requirements:
-
-- Node.js 22.12 or newer;
-- PostgreSQL;
-- an S3-compatible bucket for real uploads.
-
-Install and configure:
+Requires Node.js 22 and a Postgres database.
 
 ```bash
 npm ci
 cp .env.example .env
-```
-
-At minimum, set the database, auth, frontend origin, proxy secret, and storage variables described
-in `.env.example`. `GENAI_API_KEY` and `SENTRY_DSN` are optional.
-
-Apply migrations and start:
-
-```bash
 npm run db:migrate
 npm run start:dev
 ```
 
-The API listens on `http://localhost:4000` by default. The web frontend normally owns port 3000.
-
-### Authentication email
-
-Authentication email always uses Resend, including local development. Create a sending-only API key
-restricted to the verified `noom.maazimran.dev` domain and set `RESEND_API_KEY` in the backend
-environment. The sender defaults to `Noom <no-reply@noom.maazimran.dev>`; the API key stays only in
-the backend. `PUBLIC_ORIGIN` must be the running web app because password-reset links return through
-its `/api/auth` proxy.
-
-Accounts created before verification was enabled have `emailVerified=false`. Those users must
-request a verification code before their next sign-in. Password resets do not bypass verification.
-
-## Database migrations
-
-Drizzle schema modules live in `src/db/schema`; committed SQL lives in `drizzle`.
-
-```bash
-npm run db:generate -- --name=<migration_name>
-npm run db:migrate
-```
-
-Migration `0010_simplify_product_scope.sql` converts retired `restricted` values to `private`,
-narrows the visibility enum, removes folders/comments/access-grant tables, and drops the retired
-video sharing columns. Apply it before deploying the matching frontend and backend versions.
-
-## Production release on Render
-
-`render.yaml` defines a Free web service in Singapore, pins Node 22, and disables automatic
-deploys so database changes can be applied in a controlled order. Create a Blueprint instance
-from this repository and fill in every `sync: false` value that the production environment
-requires, including both Upstash REST variables. Use Neon's pooled connection string for the
-service. Set `PUBLIC_ORIGIN` to the final HTTPS frontend origin; set the identical
-`PROXY_SHARED_SECRET` on Render and Vercel. Configure a verified Resend sending domain before
-testing email verification and password reset.
-
-For a release with schema changes, make a Neon backup branch, rehearse the migration on a
-separate branch, and run `npm run db:migrate` against the live branch from a local checkout with
-`DATABASE_URL` set to that branch. Verify `drizzle.__drizzle_migrations` and application data,
-then deploy the matching backend and frontend commits. Backend pull requests run lint and tests.
-Each commit pushed to `main` runs tests, then build, then triggers Render for that exact commit
-through the `RENDER_DEPLOY_HOOK_URL` GitHub Actions secret. Keep Render Auto-Deploy set to Off so
-commits cannot bypass CI. For schema changes, apply and verify the migration before merging the
-matching backend code so Render cannot deploy it ahead of the database change. Do not run `db:push`
-on production.
-The existing production database has already applied migrations through `0011` as part of the
-2026-09 pre-release rehearsal and cleanup; re-running the committed migration command is
-idempotent, but still check which migration records are present before each release.
-
-With `PUBLIC_ORIGIN` set to the final domain, run `npm run storage:setup -- https://your-web-origin`
-once from a credentialed local checkout and inspect its output. The script replaces bucket CORS
-and lifecycle configuration, allowing browser GET/PUT/HEAD from the supplied origins while
-deleting noncurrent object versions and unfinished multipart uploads after one day. Keep the
-Backblaze daily caps and alerts configured in its dashboard. Probe `/health/live` from an
-external monitor if the in-process cleanup jobs need to run while the Render Free service would
-otherwise be idle; `/health` touches dependencies and is not the liveness endpoint.
-
-## Verification
+Every variable is documented in `.env.example`. The API runs on port 4000 by default.
 
 ```bash
 npm run typecheck
 npm run lint:check
 npm test
-npm run build
 ```
 
-Database integration tests use an isolated schema on `TEST_DATABASE_URL` and skip when it is unset.
-The end-to-end suite boots the real Nest application with controlled test adapters and verifies
-auth, onboarding, sharing, removed-route behavior, video CRUD, uploads, transcripts, and analytics.
+The suite has more than 550 tests. Integration tests run against `TEST_DATABASE_URL` and are
+skipped when it is unset.
 
-## Operational notes
+## Deployment
 
-- Email verification and password reset use Better Auth and Resend in every environment. Configure
-  `RESEND_API_KEY`, the verified sender domain, and `PUBLIC_ORIGIN`; reset links use the web app's
-  `/api/auth` proxy. Verification codes and reset tokens are never written to application logs.
-- Rate limits are in-process and assume the free deployment runs one API instance. Moving to more
-  than one instance requires a shared limiter.
-- Anonymous analytics use a stable httpOnly viewer cookie and a rotating salted IP hash; raw IPs
-  are not stored.
-- Scheduled cleanup runs in-process, so the API is deployed as a long-lived Node service rather
-  than a serverless function.
-- Maintenance mode is controlled only through the Upstash key named by `MAINTENANCE_REDIS_KEY`
-  (`noom:maintenance` by default). Set it to `true` to block all API routes except `/health/*`
-  and `/maintenance/*`; set it to `false` or delete it to restore service. Configure the API with
-  the Upstash read-only REST token. Redis credentials and reads never reach the browser.
+The service runs on Render from the Blueprint in [`render.yaml`](render.yaml). On every push to
+`main`, GitHub Actions runs the tests and build, then triggers a Render deploy for that exact
+commit, so nothing reaches production without passing CI.
+
+API surfaces, quotas, migrations, the release process and operational notes are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## License
+
+Source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may read, run and
+modify the code for non-commercial purposes. Commercial use is not permitted.
 
 Noom is a portfolio project and is not affiliated with Loom.
+
+## Contact
+
+Built by **Maaz Imran**. [Portfolio](https://maazimran.dev) · [LinkedIn](https://www.linkedin.com/in/maaz-imran-b15897323/)

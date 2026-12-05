@@ -2,9 +2,9 @@
   "name": "noom-backend",
   "version": "0.1.0",
   "description": "NestJS API for Noom — a Loom-style async video messaging app",
-  "author": "",
+  "author": "Maaz Imran",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "engines": {
     "node": ">=22.12.0 <23"
   },
