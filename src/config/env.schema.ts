@@ -39,6 +39,10 @@ const booleanish = z.union([z.boolean(), z.string()]).transform((v, ctx) => {
   return z.NEVER;
 });
 
+/** Trims, and reads `KEY=` as not set, which is how a setting gets switched off. */
+const blankAsUnset = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (typeof value === 'string' ? value.trim() || undefined : value), schema);
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   /**
@@ -145,6 +149,25 @@ export const envSchema = z.object({
    */
   GENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
 
+  // ── AI gateway — optional replacement for calling Gemini directly ────────
+  /**
+   * Set **both** to send transcription through the AI gateway instead of Google;
+   * set neither to keep the Gemini behaviour above. One without the other fails
+   * at boot (see `validateEnv`), and an empty value counts as unset.
+   *
+   * `GENAI_TIMEOUT_MS` stays the ceiling on one generation either way.
+   */
+  AI_GATEWAY_URL: blankAsUnset(
+    z
+      .url()
+      .regex(
+        /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)([:/]|$))/,
+        'must be an https URL (http is allowed for localhost only)',
+      )
+      .optional(),
+  ),
+  AI_GATEWAY_API_KEY: blankAsUnset(z.string().min(20).optional()),
+
   // Rate limiting needs no configuration: it is in-process now (§14.2), which
   // a single-instance deployment makes correct. No Redis, no credentials.
 
@@ -197,6 +220,13 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     throw new Error(
       'Invalid environment:\n  - UPSTASH_REDIS_REST_URL and ' +
         'UPSTASH_REDIS_REST_TOKEN must be set together',
+    );
+  }
+
+  if (Boolean(env.AI_GATEWAY_URL) !== Boolean(env.AI_GATEWAY_API_KEY)) {
+    throw new Error(
+      'Invalid environment:\n  - AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be set together ' +
+        '(set both to use the AI gateway, or neither to use Gemini directly)',
     );
   }
 

@@ -19,8 +19,53 @@ Large recording bytes also avoid both application servers:
    interrupted media cleanup, abandon expired uploads, and reconcile accounting drift.
 
 Transcription is optional. The browser extracts audio locally and sends only that smaller audio
-blob to the transcript endpoint. A deployment without `GENAI_API_KEY` remains fully usable for
-recording, playback, sharing, and analytics.
+blob to the transcript endpoint. A deployment with neither `GENAI_API_KEY` nor the AI gateway
+settings remains fully usable for recording, playback, sharing, and analytics.
+
+## Transcription providers
+
+The API picks one provider at startup. Both produce the same transcript, chapters, summary and
+suggested title, checked by the same validation and timestamp clamping.
+
+| Settings present                        | Provider                           |
+| --------------------------------------- | ---------------------------------- |
+| `AI_GATEWAY_URL` + `AI_GATEWAY_API_KEY` | The AI gateway (OpenAI-compatible) |
+| Neither, with `GENAI_API_KEY`           | Google Gemini directly             |
+| Neither, without `GENAI_API_KEY`        | None: AI features are switched off |
+| Only one gateway setting                | The app refuses to start           |
+
+To switch back to Gemini, remove both gateway settings and redeploy. No data changes.
+
+### How the gateway is used
+
+The app sends a lane name as the model; the gateway decides which providers serve it, in order.
+The key must be allowed to use all three lanes.
+
+1. **Main route:** one `lane:audio` chat request with the audio inline, answering with JSON.
+2. **Backup route**, when the main one fails in a way another route can fix: `lane:stt` for timed
+   segments, then `lane:smart` for chapters, summary and title. The text model picks chapters by
+   segment number, so timestamps only ever come from speech-to-text. No timed segments means the
+   run fails; times are never guessed.
+
+The backup runs for timeouts, network failures, 5xx, a whole lane being rate-limited, no capable
+model, every model rejecting the request, mid-answer failures and unusable output. It does not run
+for a bad or unauthorised key, audio that is too large, or a limit on the app's own key.
+
+Chat requests are always streamed, because the gateway drops a non-streaming provider answer after
+about 25 s. `GENAI_TIMEOUT_MS` (default 120 s) caps the whole generation. Within it the main route
+gets up to 65 s, speech-to-text up to 40 s and the text model up to 45 s, all far inside the
+10-minute window after which a `generating` row is treated as abandoned. There are no retries in
+the app; failover between providers is the gateway's job.
+
+`transcripts.model` stores the model the gateway reports, which is currently the lane name
+(`lane:audio`, or `lane:stt+lane:smart` for the backup route). Log lines for a failed gateway call
+carry the lane, status, error code and request id, which the gateway dashboard can be searched by.
+Keys, audio, transcripts and response bodies are never logged.
+
+Speech-to-text providers vary in which containers they read. The web app sends Ogg Opus; WebM,
+MP3, MP4/M4A, WAV and FLAC are commonly supported, while raw AAC often is not, so an AAC upload may
+have no working backup route. Which models sit in each lane, and so which types work, is configured
+in the gateway.
 
 ## Main API surfaces
 
@@ -102,7 +147,7 @@ cp .env.example .env
 ```
 
 At minimum, set the database, auth, frontend origin, proxy secret, and storage variables described
-in `.env.example`. `GENAI_API_KEY` and `SENTRY_DSN` are optional.
+in `.env.example`. `GENAI_API_KEY`, the two `AI_GATEWAY_*` settings and `SENTRY_DSN` are optional.
 
 Apply migrations and start:
 

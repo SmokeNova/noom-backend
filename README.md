@@ -14,8 +14,9 @@ transcripts, view analytics, quotas and storage safeguards.
 - **Storage governor.** A transactional reservation ledger keeps concurrent uploads under a global
   storage budget, with per-user quotas, a kill switch, and cleanup jobs for abandoned uploads and
   deleted media.
-- **AI transcripts.** Google Gemini generates transcripts, chapters, summaries and title
-  suggestions. The feature turns itself off cleanly when no API key is set.
+- **AI transcripts.** Transcripts, chapters, summaries and title suggestions from Google Gemini,
+  or from a self-hosted AI gateway that fails over between providers. The feature turns itself off
+  cleanly when neither is configured.
 - **Private by default.** The API sits behind the frontend's proxy and rejects requests without
   the shared secret. Private and missing recordings return identical responses.
 - **Privacy-aware analytics.** View counts use a salted, rotating IP hash; raw IPs are never stored.
@@ -30,7 +31,7 @@ transcripts, view analytics, quotas and storage safeguards.
 | Data      | PostgreSQL (Neon), Drizzle ORM with committed migrations   |
 | Auth      | Better Auth, email and password, Argon2id                  |
 | Storage   | S3-compatible object storage (Backblaze B2), AWS SDK v3    |
-| AI        | Google Gemini                                              |
+| AI        | Google Gemini, or an OpenAI-compatible AI gateway          |
 | Infra     | Render (Blueprint in `render.yaml`), Upstash Redis, Resend |
 | Quality   | Vitest, Supertest e2e, real-Postgres integration tests, CI |
 
@@ -44,7 +45,7 @@ src/
   storage/       S3 client and object lifecycle
   governor/      global storage budget and quotas
   transcripts/   transcript jobs
-  ai/            Gemini provider
+  ai/            Gemini and AI gateway providers
   sharing/       public link access
   views/         analytics
   jobs/          scheduled cleanup
