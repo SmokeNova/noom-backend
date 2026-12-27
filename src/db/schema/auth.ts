@@ -1,4 +1,5 @@
-import { boolean, index, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { boolean, check, index, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
 
 /**
  * Better Auth's own tables. The shape mirrors `getAuthTables()` from
@@ -28,11 +29,18 @@ export const session = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     ipAddress: text('ip_address'),
     userAgent: text('user_agent'),
+    supportGrantId: text('support_grant_id'),
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
   },
-  (t) => [index('session_user_id_idx').on(t.userId)],
+  (t) => [
+    index('session_user_id_idx').on(t.userId),
+    check(
+      'session_support_max_lifetime',
+      sql`${t.supportGrantId} is null or ${t.expiresAt} <= ${t.createdAt} + interval '20 minutes'`,
+    ),
+  ],
 );
 
 export const account = pgTable(

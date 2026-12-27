@@ -5,6 +5,7 @@
  */
 export * from './enums';
 export * from './auth';
+export * from './support-grant';
 export * from './user-profile';
 export * from './videos';
 export * from './views';

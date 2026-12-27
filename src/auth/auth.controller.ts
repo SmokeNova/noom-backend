@@ -26,6 +26,13 @@ export class AuthController {
     this.handler = toNodeHandler(auth);
   }
 
+  @Post('support/redeem')
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ limit: 12, windowSec: 60, scope: 'ip' })
+  redeemSupportLink(@Req() req: Request, @Res() res: Response): Promise<void> {
+    return this.handler(req, res);
+  }
+
   /**
    * Every write — `sign-in/email`, `sign-up/email`, `sign-out` — held to
    * §14.2's budget of **10 per 10 minutes per IP**.

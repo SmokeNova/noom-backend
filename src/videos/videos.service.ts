@@ -10,6 +10,7 @@ import {
 import { and, eq, ilike, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { ErrorReporter } from '../common/observability/error-reporter';
 import type { SessionUser } from '../auth/auth.service';
+import { supportMediaTtl } from '../auth/support/support-session';
 import { QUOTAS } from '../common/constants/quotas';
 import { generateSlug, generateVideoId } from '../common/ids';
 import { DRIZZLE, type Database } from '../db/database.module';
@@ -192,7 +193,7 @@ export class VideosService {
     const last = page.at(-1);
     const nextCursor = rows.length > query.limit && last ? encodeCursor(query.sort, last) : null;
 
-    return { videos: await this.withThumbnails(page), nextCursor };
+    return { videos: await this.withThumbnails(page, user), nextCursor };
   }
 
   /**
@@ -266,8 +267,11 @@ export class VideosService {
    */
   async getOwned(user: SessionUser, videoId: string): Promise<VideoResponse> {
     const row = await this.requireOwned(user, videoId);
-    const [response] = await this.withThumbnails([row]);
-    return { ...response, playbackUrl: await this.signPlayback(row) };
+    const [response] = await this.withThumbnails([row], user);
+    return {
+      ...response,
+      playbackUrl: await this.signPlayback(row, supportMediaTtl(user, PLAYBACK_URL_TTL_SEC)),
+    };
   }
 
   /**
@@ -328,9 +332,9 @@ export class VideosService {
    * the TTL policy cannot apply to the owner and miss the audience it was
    * written for — this method decides *how* to sign, never *whether* to.
    */
-  async signPlayback(row: VideoRow): Promise<string | null> {
-    if (row.deletedAt || row.status !== 'ready') return null;
-    return this.storage.signGetUrl(row.storageKey, PLAYBACK_URL_TTL_SEC);
+  async signPlayback(row: VideoRow, ttl = PLAYBACK_URL_TTL_SEC): Promise<string | null> {
+    if (row.deletedAt || row.status !== 'ready' || !ttl) return null;
+    return this.storage.signGetUrl(row.storageKey, ttl);
   }
 
   /**
@@ -439,13 +443,17 @@ export class VideosService {
     return row;
   }
 
-  private async withThumbnails(rows: VideoRow[]): Promise<VideoResponse[]> {
+  private async withThumbnails(
+    rows: VideoRow[],
+    viewer: SessionUser | null = null,
+  ): Promise<VideoResponse[]> {
+    const ttl = supportMediaTtl(viewer, PLAYBACK_URL_TTL_SEC);
     return Promise.all(
       rows.map(async (row) =>
         toVideoResponse(
           row,
-          row.thumbnailKey && !row.deletedAt
-            ? await this.storage.signGetUrl(row.thumbnailKey, PLAYBACK_URL_TTL_SEC)
+          row.thumbnailKey && !row.deletedAt && ttl
+            ? await this.storage.signGetUrl(row.thumbnailKey, ttl)
             : null,
         ),
       ),

@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from '../auth.service';
+import { enforceSupportReadOnly } from '../support/support-session';
 import { REQUEST_USER_KEY } from '../auth.constants';
 
 /**
@@ -19,6 +20,7 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException('Authentication required');
     }
 
+    enforceSupportReadOnly(req, user);
     Reflect.set(req, REQUEST_USER_KEY, user);
     return true;
   }

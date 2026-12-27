@@ -1,5 +1,6 @@
 import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
+import { supportMediaTtl } from '../auth/support/support-session';
 import { AVATAR } from '../common/constants/quotas';
 import { DRIZZLE, type Database } from '../db/database.module';
 import { user as userTable, userProfile } from '../db/schema';
@@ -18,26 +19,28 @@ export class WatchService {
   ) {}
 
   async get(access: VideoAccessContext): Promise<WatchResponse> {
-    const { video } = access;
+    const { video, viewer } = access;
+    const ttl = supportMediaTtl(viewer, PLAYBACK_URL_TTL_SEC);
     const [owner, playbackUrl, thumbnailUrl] = await Promise.all([
-      this.ownerOf(video.ownerId),
-      this.videos.signPlayback(video),
-      video.thumbnailKey
-        ? this.storage.signGetUrl(video.thumbnailKey, PLAYBACK_URL_TTL_SEC)
+      this.ownerOf(video.ownerId, supportMediaTtl(viewer, AVATAR.getUrlTtlSec)),
+      this.videos.signPlayback(video, ttl),
+      video.thumbnailKey && ttl
+        ? this.storage.signGetUrl(video.thumbnailKey, ttl)
         : Promise.resolve(null),
     ]);
     return toWatchResponse(video, owner, { playbackUrl, thumbnailUrl });
   }
 
   async playback(access: VideoAccessContext): Promise<{ url: string; expiresInSec: number }> {
-    const url = await this.videos.signPlayback(access.video);
+    const expiresInSec = supportMediaTtl(access.viewer, PLAYBACK_URL_TTL_SEC);
+    const url = await this.videos.signPlayback(access.video, expiresInSec);
     if (!url) {
       throw new NotFoundException({
         error: 'not_playable',
         message: 'This recording has no playable file.',
       });
     }
-    return { url, expiresInSec: PLAYBACK_URL_TTL_SEC };
+    return { url, expiresInSec };
   }
 
   async download(access: VideoAccessContext): Promise<{ url: string; expiresInSec: number }> {
@@ -57,7 +60,10 @@ export class WatchService {
     return { url, expiresInSec: PLAYBACK_URL_TTL_SEC };
   }
 
-  private async ownerOf(ownerId: string): Promise<{ name: string; avatarUrl: string | null }> {
+  private async ownerOf(
+    ownerId: string,
+    ttl: number,
+  ): Promise<{ name: string; avatarUrl: string | null }> {
     const [row] = await this.db
       .select({
         name: userTable.name,
@@ -69,9 +75,10 @@ export class WatchService {
       .where(eq(userTable.id, ownerId))
       .limit(1);
 
-    const avatarUrl = row?.avatarKey
-      ? await this.storage.signGetUrl(row.avatarKey, AVATAR.getUrlTtlSec).catch(() => null)
-      : null;
+    const avatarUrl =
+      row?.avatarKey && ttl
+        ? await this.storage.signGetUrl(row.avatarKey, ttl).catch(() => null)
+        : null;
     return { name: row?.displayName ?? row?.name ?? 'Someone', avatarUrl };
   }
 }

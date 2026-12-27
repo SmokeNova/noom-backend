@@ -10,6 +10,7 @@
  * database, storage and auth providers are all overridden in the specs.
  */
 export const E2E_PROXY_SECRET = 'e2e-proxy-secret-value';
+export const E2E_ADMIN_SECRET = 'ab'.repeat(32);
 
 const TEST_ENV: Record<string, string> = {
   NODE_ENV: 'test',
@@ -22,6 +23,7 @@ const TEST_ENV: Record<string, string> = {
   S3_SECRET_ACCESS_KEY: 'test-key-secret',
   S3_BUCKET: 'noom-media-test',
   PROXY_SHARED_SECRET: E2E_PROXY_SECRET,
+  NOOM_ADMIN_SECRET: E2E_ADMIN_SECRET,
   // Nothing here for rate limiting: it is in-process and unconfigured (§14.2).
 
   /**

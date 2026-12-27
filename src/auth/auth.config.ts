@@ -11,6 +11,8 @@ import { ensureUserProfile } from '../users/user-profile.repository';
 import { AUTH_BASE_PATH } from './auth.constants';
 import { AuthEmailSender } from './auth-email';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, hashPassword, verifyPassword } from './password';
+import { supportAuthPlugin } from './support/support-auth.plugin';
+import type { SupportSignInService } from './support/support-sign-in.service';
 
 export type Auth = ReturnType<typeof createAuth>;
 
@@ -89,7 +91,12 @@ function authEmailRequestBudget(emailSender: AuthEmailSender): BetterAuthPlugin 
  * keep the parts that are easy to get wrong and control the part we care about.
  * The web app also gets `better-auth/react` for free.
  */
-export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSender) {
+export function createAuth(
+  db: Database,
+  env: AuthEnv,
+  emailSender: AuthEmailSender,
+  support?: SupportSignInService,
+) {
   return betterAuth({
     database: drizzleAdapter(db, {
       provider: 'pg',
@@ -179,6 +186,7 @@ export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSen
     },
 
     plugins: [
+      supportAuthPlugin(new URL(env.PUBLIC_ORIGIN).origin, support),
       authEmailRequestBudget(emailSender),
       emailOTP({
         overrideDefaultEmailVerification: true,
@@ -236,9 +244,23 @@ export function createAuth(db: Database, env: AuthEnv, emailSender: AuthEmailSen
     session: {
       expiresIn: 60 * 60 * 24 * 30, // 30 days
       updateAge: 60 * 60 * 24, // refresh at most once a day
+      additionalFields: {
+        supportGrantId: { type: 'string', required: false, input: false },
+      },
     },
 
     databaseHooks: {
+      session: {
+        update: {
+          before: (update, ctx) => {
+            const current = ctx?.context.session?.session;
+            if (current?.supportGrantId) {
+              return Promise.resolve({ data: { ...update, expiresAt: current.expiresAt } });
+            }
+            return Promise.resolve();
+          },
+        },
+      },
       user: {
         create: {
           /**
