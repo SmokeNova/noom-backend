@@ -95,3 +95,10 @@ services:
         sync: false
       - key: GENAI_MODEL
         value: gemini-3.6-flash
+      # Optional AI gateway, used instead of Gemini when BOTH are set. Both are
+      # `sync: false` on purpose, including the URL: a committed value would
+      # leave the key missing, and one without the other fails at boot.
+      - key: AI_GATEWAY_URL
+        sync: false
+      - key: AI_GATEWAY_API_KEY
+        sync: false

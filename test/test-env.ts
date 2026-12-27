@@ -41,6 +41,9 @@ const TEST_ENV: Record<string, string> = {
    * verified by hand against the live API.
    */
   GENAI_API_KEY: '',
+  // Same reason: a gateway set in the shell must not turn `npm test` into live calls.
+  AI_GATEWAY_URL: '',
+  AI_GATEWAY_API_KEY: '',
 };
 
 for (const [key, value] of Object.entries(TEST_ENV)) {

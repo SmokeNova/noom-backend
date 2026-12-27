@@ -173,6 +173,54 @@ describe('validateEnv', () => {
     });
   });
 
+  describe('AI gateway settings', () => {
+    const url = 'https://ai-gateway.example.com';
+    const key = 'sk-cp-test-key-0123456789';
+
+    it('are optional', () => {
+      const env = validateEnv({ ...base });
+      expect(env.AI_GATEWAY_URL).toBeUndefined();
+      expect(env.AI_GATEWAY_API_KEY).toBeUndefined();
+    });
+
+    it('are accepted together, trimmed of pasted whitespace', () => {
+      const env = validateEnv({
+        ...base,
+        AI_GATEWAY_URL: ` ${url} `,
+        AI_GATEWAY_API_KEY: `${key}\n`,
+      });
+      expect(env.AI_GATEWAY_URL).toBe(url);
+      expect(env.AI_GATEWAY_API_KEY).toBe(key);
+    });
+
+    it.each([
+      { AI_GATEWAY_URL: url },
+      { AI_GATEWAY_API_KEY: key },
+      { AI_GATEWAY_URL: url, AI_GATEWAY_API_KEY: '' },
+    ])('fail at boot when only one is set (%o)', (partial) => {
+      expect(() => validateEnv({ ...base, ...partial })).toThrow(
+        /AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be set together/,
+      );
+    });
+
+    it('count as unset when left blank', () => {
+      expect(() =>
+        validateEnv({ ...base, AI_GATEWAY_URL: '', AI_GATEWAY_API_KEY: '' }),
+      ).not.toThrow();
+    });
+
+    it('will not send the key over plain http, except to this machine', () => {
+      const withUrl = (value: string) =>
+        validateEnv({ ...base, AI_GATEWAY_URL: value, AI_GATEWAY_API_KEY: key });
+
+      expect(() => withUrl('http://ai-gateway.example.com')).toThrow(/AI_GATEWAY_URL/);
+      expect(() => withUrl('http://localhost.example.com')).toThrow(/AI_GATEWAY_URL/);
+      expect(() => withUrl('not a url')).toThrow(/AI_GATEWAY_URL/);
+      expect(() => withUrl('http://localhost:3001')).not.toThrow();
+      expect(() => withUrl('http://127.0.0.1:3001')).not.toThrow();
+    });
+  });
+
   /**
    * The OAuth pivot: these used to be required in production. Leaving them in
    * a deployment's env should now be inert, not a boot failure.
