@@ -38,18 +38,31 @@ To switch back to Gemini, remove both gateway settings and redeploy. No data cha
 
 ### How the gateway is used
 
-The app sends a lane name as the model; the gateway decides which providers serve it, in order.
-The key must be allowed to use all three lanes.
+The app asks for a Pulsar model, and the gateway decides which real models and providers serve it, in
+order. The key must be allowed to use `pulsar` and `pulsar-smart`, which `GET /v1/models` lists.
 
-1. **Main route:** one `lane:audio` chat request with the audio inline, answering with JSON.
-2. **Backup route**, when the main one fails in a way another route can fix: `lane:stt` for timed
-   segments, then `lane:smart` for chapters, summary and title. The text model picks chapters by
-   segment number, so timestamps only ever come from speech-to-text. No timed segments means the
-   run fails; times are never guessed.
+| Step                         | Endpoint                   | Model          |
+| ---------------------------- | -------------------------- | -------------- |
+| Main route                   | `/v1/chat/completions`     | `pulsar`       |
+| Backup route, speech-to-text | `/v1/audio/transcriptions` | `pulsar`       |
+| Backup route, text           | `/v1/chat/completions`     | `pulsar-smart` |
 
-The backup runs for timeouts, network failures, 5xx, a whole lane being rate-limited, no capable
-model, every model rejecting the request, mid-answer failures and unusable output. It does not run
-for a bad or unauthorised key, audio that is too large, or a limit on the app's own key.
+1. **Main route:** one chat request with the audio inline, answering with JSON.
+2. **Backup route**, when the main one fails in a way another route can fix: speech-to-text
+   for timed segments, then a text model for chapters, summary and title. The text model picks
+   chapters by segment number, so timestamps only ever come from speech-to-text. No timed segments
+   means the run fails; times are never guessed.
+
+`pulsar` reads a text request to choose which models suit it, so a transcript that mentions code could
+be sent to coding models. The text step uses `pulsar-smart`, which always makes the same choice.
+
+Pulsar chooses before the call and does not switch to speech-to-text when the audio models fail, so
+the backup route is the app's job.
+
+The backup runs for timeouts, network failures, 5xx, every suitable model being rate-limited, no
+capable model, every model rejecting the request, mid-answer failures and unusable output. It does
+not run for a bad key, a model the key may not use or that does not exist, audio that is too large, or
+a limit on the app's own key.
 
 Chat requests are always streamed, because the gateway drops a non-streaming provider answer after
 about 25 s. `GENAI_TIMEOUT_MS` (default 120 s) caps the whole generation. Within it the main route
@@ -57,15 +70,16 @@ gets up to 65 s, speech-to-text up to 40 s and the text model up to 45 s, all fa
 10-minute window after which a `generating` row is treated as abandoned. There are no retries in
 the app; failover between providers is the gateway's job.
 
-`transcripts.model` stores the model the gateway reports, which is currently the lane name
-(`lane:audio`, or `lane:stt+lane:smart` for the backup route). Log lines for a failed gateway call
-carry the lane, status, error code and request id, which the gateway dashboard can be searched by.
-Keys, audio, transcripts and response bodies are never logged.
+`transcripts.model` stores the model the gateway says answered, or the name that was asked for if it
+does not say. The backup route stores `<speech-to-text>+<text>`, shortened to fit the column. It is a
+record for operators; nothing reads it. Log lines for a failed gateway call carry the step, status,
+error code and request id, which the gateway dashboard can be searched by. Keys, audio, transcripts and
+response bodies are never logged.
 
 Speech-to-text providers vary in which containers they read. The web app sends Ogg Opus; WebM,
 MP3, MP4/M4A, WAV and FLAC are commonly supported, while raw AAC often is not, so an AAC upload may
-have no working backup route. Which models sit in each lane, and so which types work, is configured
-in the gateway.
+have no working backup route. Which models are available, and so which types work, is configured in
+the gateway.
 
 ## Main API surfaces
 
