@@ -64,7 +64,7 @@ function sseResponse(body: string): Response {
 
 const frame = (delta: string, extra: Record<string, unknown> = {}) =>
   `data: ${JSON.stringify({
-    model: 'lane:test',
+    model: 'vendor/test-model',
     choices: [{ delta: { content: delta }, finish_reason: null }],
     ...extra,
   })}\n\n`;
@@ -73,7 +73,7 @@ const stop = (reason = 'stop') =>
   `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`;
 
 /** A complete streamed answer whose content is split across two frames. */
-function answer(content: unknown, model = 'lane:test'): Response {
+function answer(content: unknown, model = 'vendor/test-model'): Response {
   const text = typeof content === 'string' ? content : JSON.stringify(content);
   const half = Math.ceil(text.length / 2);
   return sseResponse(
@@ -125,8 +125,8 @@ describe('GatewayTranscriptionProvider', () => {
   });
 
   describe('main route', () => {
-    it('sends one streamed lane:audio request and returns the whole result', async () => {
-      reply(answer(AUDIO_JSON, 'lane:audio'));
+    it('sends one streamed pulsar request and returns the whole result', async () => {
+      reply(answer(AUDIO_JSON, 'vendor/audio-model'));
 
       const result = await provider().transcribe(REQUEST);
 
@@ -136,7 +136,7 @@ describe('GatewayTranscriptionProvider', () => {
         chapters: AUDIO_JSON.chapters,
         summary: 'A summary.',
         title: 'A title',
-        model: 'lane:audio',
+        model: 'vendor/audio-model',
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = call(0);
@@ -145,7 +145,8 @@ describe('GatewayTranscriptionProvider', () => {
       expect(init.redirect).toBe('error');
 
       const body = chatBody(0);
-      expect(body).toMatchObject({ model: 'lane:audio', stream: true });
+      expect(body).toMatchObject({ model: 'pulsar', stream: true });
+      expect(body).not.toHaveProperty('reasoning_effort');
       expect(body.response_format.type).toBe('json_schema');
       expect(body.messages[1].content[0].text).toContain('10 seconds');
       expect(body.messages[1].content[1]).toEqual({
@@ -233,7 +234,7 @@ describe('GatewayTranscriptionProvider', () => {
   });
 
   describe('backup route', () => {
-    it('transcribes with lane:stt and summarises with lane:smart', async () => {
+    it('transcribes with pulsar and summarises with pulsar-smart', async () => {
       reply(failure(503, 'upstream_failed'), ...backupSucceeds());
 
       const result = await provider().transcribe(REQUEST);
@@ -244,9 +245,10 @@ describe('GatewayTranscriptionProvider', () => {
         '/v1/chat/completions',
       ]);
       const form = call(1)[1].body as FormData;
-      expect(form.get('model')).toBe('lane:stt');
+      expect(form.get('model')).toBe('pulsar');
       expect(form.get('response_format')).toBe('verbose_json');
-      expect(chatBody(2)).toMatchObject({ model: 'lane:smart', stream: true });
+      expect(chatBody(2)).toMatchObject({ model: 'pulsar-smart', stream: true });
+      expect(chatBody(2)).not.toHaveProperty('reasoning_effort');
       expect(chatBody(2).messages[1].content).toContain('[1] (at 4s) This is the demo.');
 
       expect(result).toEqual({
@@ -262,18 +264,33 @@ describe('GatewayTranscriptionProvider', () => {
         ],
         summary: 'A backup summary.',
         title: 'A backup title',
-        model: 'lane:stt+lane:test',
+        model: 'pulsar+vendor/test-model',
       });
+    });
+
+    it.each([
+      ['lane:stt', 'vendor/text', 'lane:stt+vendor/text'],
+      ['lane:stt', 't'.repeat(80), `lane:stt+${'t'.repeat(51)}`],
+      ['s'.repeat(80), 'vendor/text', `${'s'.repeat(48)}+vendor/text`],
+      ['s'.repeat(80), 't'.repeat(80), `${'s'.repeat(29)}+${'t'.repeat(30)}`],
+    ])('stores both models within the column width (%s, %s)', async (stt, text, stored) => {
+      reply(
+        failure(503, 'upstream_failed'),
+        json({ ...STT_JSON, model: stt }),
+        answer(METADATA_JSON, text),
+      );
+      expect((await provider().transcribe(REQUEST)).model).toBe(stored);
     });
 
     it.each([
       ['a 500', failure(500, 'server_error')],
       ['a gateway restart with no JSON', new Response('<html>', { status: 502 })],
       ['no capable model', failure(422, 'no_capable_model')],
+      ['no model suiting Pulsar', failure(503, 'no_capable_model')],
       ['every model rejecting it', failure(400, 'provider_rejected_request')],
-      ['a lane rate limit', failure(429, 'rate_limit_exceeded')],
-      ['an exhausted lane', failure(429, 'routing_exhausted')],
-      ['a lane out of quota', failure(429, 'quota_exceeded')],
+      ['a rate limit on every model', failure(429, 'rate_limit_exceeded')],
+      ['every model being exhausted', failure(429, 'routing_exhausted')],
+      ['every model being out of quota', failure(429, 'quota_exceeded')],
       ['a network failure', new TypeError('fetch failed')],
       ['a timeout', timeout()],
       ['invalid JSON', answer('I cannot do that')],
@@ -310,7 +327,8 @@ describe('GatewayTranscriptionProvider', () => {
 
     it.each([
       ['a bad key', failure(401, 'invalid_api_key'), 'provider_error'],
-      ['a lane the key may not use', failure(403, 'lane_not_allowed'), 'provider_error'],
+      ['a model the key may not use', failure(403, 'model_not_allowed'), 'provider_error'],
+      ['a model that does not exist', failure(404, 'model_not_found'), 'provider_error'],
       ['a bad request', failure(400, 'invalid_body'), 'provider_error'],
       ['audio that is too large', failure(413, 'body_too_large'), 'too_large'],
       ['a plain-text 413', new Response('too big', { status: 413 }), 'too_large'],
@@ -465,6 +483,21 @@ describe('GatewayTranscriptionProvider', () => {
       const total = limits.mock.calls.reduce((sum, [ms]) => sum + ms, 0);
       expect(total).toBeLessThan(TRANSCRIPT_STALE_MS);
     });
+  });
+
+  it('names the step that failed, since two of them ask for the same model', async () => {
+    reply(failure(503, 'upstream_failed'), failure(502, 'provider_degraded'));
+    await expect(provider().transcribe(REQUEST)).rejects.toThrow(
+      'Speech-to-text step failed with status 502 (provider_degraded).',
+    );
+    expect(warnings).toEqual([
+      'Audio step failed with status 503 (upstream_failed). Trying speech-to-text instead.',
+    ]);
+
+    reply(failure(503, 'upstream_failed'), json(STT_JSON), failure(503, 'no_capable_model'));
+    await expect(provider().transcribe(REQUEST)).rejects.toThrow(
+      'Text step failed with status 503 (no_capable_model).',
+    );
   });
 
   it('keeps the key, response bodies and speech out of errors and logs', async () => {

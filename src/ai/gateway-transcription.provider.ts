@@ -12,9 +12,18 @@ import {
 import { GatewayClient, GatewayError } from './gateway.client';
 import { MAX_SEGMENTS, normalize, transcriptionResponseSchema } from './transcript.schema';
 
-const AUDIO_LANE = 'lane:audio';
-const STT_LANE = 'lane:stt';
-const TEXT_LANE = 'lane:smart';
+const AUDIO_MODEL = 'pulsar';
+const STT_MODEL = 'pulsar';
+/**
+ * Not plain `pulsar`, which reads the text to decide which models suit it: a
+ * recording *about* code would be summarised by models picked for writing code.
+ */
+const TEXT_MODEL = 'pulsar-smart';
+
+/** How each step is named in logs and errors. The model names cannot tell them apart. */
+const AUDIO_STEP = 'Audio step';
+const STT_STEP = 'Speech-to-text step';
+const TEXT_STEP = 'Text step';
 
 /**
  * Per-step ceilings. `GENAI_TIMEOUT_MS` (120 s by default) is the ceiling on the
@@ -53,14 +62,14 @@ const AUDIO_TYPES: Record<string, { format: string; mimeType: string }> = {
 
 /**
  * Transcription through the self-hosted AI gateway, which tries several
- * providers per lane until one answers.
+ * providers until one answers.
  *
  * ── Two routes ──────────────────────────────────────────────────────────────
  *
  * The first is the same single call the Gemini adapter makes: audio in,
- * transcript and metadata out (`lane:audio`). The backup is for when no model
- * that understands audio can do it: speech-to-text (`lane:stt`), then a text
- * model (`lane:smart`) for the chapters, summary and title.
+ * transcript and metadata out. The backup is for when no model that understands
+ * audio can do it: speech-to-text, then a text model for the chapters, summary
+ * and title. The gateway does not switch between the two on its own.
  *
  * Timestamps only ever come from a model that heard the audio. On the backup
  * route the text model picks chapters by *segment number*, so it has no way to
@@ -72,7 +81,7 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
   private readonly logger = new Logger(GatewayTranscriptionProvider.name);
   private readonly client: GatewayClient;
   private readonly timeoutMs: number;
-  readonly model = AUDIO_LANE;
+  readonly model = AUDIO_MODEL;
   readonly enabled = true;
 
   constructor(config: ConfigService<Env, true>) {
@@ -91,7 +100,7 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
       return await this.fromAudio(request, deadline);
     } catch (error) {
       if (!(error instanceof GatewayError) || !error.canFallBack) throw error;
-      this.logger.warn(`${error.message} Trying ${STT_LANE} and ${TEXT_LANE}.`);
+      this.logger.warn(`${error.message} Trying speech-to-text instead.`);
       return this.fromSpeechToText(request, deadline);
     }
   }
@@ -101,7 +110,8 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
     deadline: number,
   ): Promise<TranscriptionResult> {
     const reply = await this.client.chat({
-      lane: AUDIO_LANE,
+      step: AUDIO_STEP,
+      model: AUDIO_MODEL,
       timeoutMs: this.stepTimeout(
         Math.min(AUDIO_STEP_MS, Math.ceil(this.timeoutMs * AUDIO_STEP_SHARE)),
         deadline,
@@ -126,10 +136,10 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
     });
 
     return this.toResult(
-      AUDIO_LANE,
-      parseJson(AUDIO_LANE, reply.content),
+      AUDIO_STEP,
+      parseJson(AUDIO_STEP, reply.content),
       request.durationMs,
-      reply.model || AUDIO_LANE,
+      reply.model || AUDIO_MODEL,
     );
   }
 
@@ -139,7 +149,8 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
   ): Promise<TranscriptionResult> {
     const type = audioType(request.mimeType);
     const heard = await this.client.transcribe({
-      lane: STT_LANE,
+      step: STT_STEP,
+      model: STT_MODEL,
       audio: request.audio,
       mimeType: type.mimeType,
       filename: `audio.${type.format}`,
@@ -149,7 +160,8 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
     const { segments, language, model: sttModel } = readSpeech(heard, request.durationMs);
 
     const reply = await this.client.chat({
-      lane: TEXT_LANE,
+      step: TEXT_STEP,
+      model: TEXT_MODEL,
       timeoutMs: this.stepTimeout(TEXT_STEP_MS, deadline),
       responseSchema: { name: 'transcript_metadata', schema: METADATA_RESPONSE_SCHEMA },
       messages: [
@@ -165,15 +177,15 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
       ],
     });
 
-    const metadata = metadataSchema.safeParse(parseJson(TEXT_LANE, reply.content));
-    if (!metadata.success) throw this.rejected(TEXT_LANE, metadata.error);
+    const metadata = metadataSchema.safeParse(parseJson(TEXT_STEP, reply.content));
+    if (!metadata.success) throw this.rejected(TEXT_STEP, metadata.error);
 
     const chapters = metadata.data.chapters.map(({ segment, title }) => {
       const at = segments[segment];
       if (!at) {
         throw new GatewayError(
           'unusable_output',
-          `${TEXT_LANE} placed a chapter at a segment that does not exist.`,
+          `${TEXT_STEP} placed a chapter at a segment that does not exist.`,
           false,
         );
       }
@@ -181,7 +193,7 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
     });
 
     return this.toResult(
-      TEXT_LANE,
+      TEXT_STEP,
       {
         language,
         segments,
@@ -190,26 +202,26 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
         title: metadata.data.title,
       },
       request.durationMs,
-      `${sttModel}+${reply.model || TEXT_LANE}`,
+      joinModels(sttModel, reply.model || TEXT_MODEL),
     );
   }
 
   /** Both routes end here: the same validation and clamping the Gemini adapter applies. */
   private toResult(
-    lane: string,
+    step: string,
     candidate: unknown,
     durationMs: number,
     model: string,
   ): TranscriptionResult {
     const validated = transcriptionResponseSchema.safeParse(candidate);
-    if (!validated.success) throw this.rejected(lane, validated.error);
+    if (!validated.success) throw this.rejected(step, validated.error);
 
     const { segments, chapters } = normalize(validated.data, durationMs);
     // No segments at all is silence. Segments that all miss the recording are nonsense.
     if (segments.length === 0 && validated.data.segments.length > 0) {
       throw new GatewayError(
         'unusable_output',
-        `${lane} timed every segment outside the recording.`,
+        `${step} timed every segment outside the recording.`,
         true,
       );
     }
@@ -226,14 +238,14 @@ export class GatewayTranscriptionProvider implements TranscriptionProvider {
   }
 
   /** Logs *where* the output was wrong, never what it said. */
-  private rejected(lane: string, error: z.ZodError): GatewayError {
+  private rejected(step: string, error: z.ZodError): GatewayError {
     const issue = error.issues[0];
     this.logger.warn(
-      `Rejected ${lane} output: ${issue?.code ?? 'invalid'} at ${issue?.path.join('.') || '(root)'}`,
+      `Rejected ${step} output: ${issue?.code ?? 'invalid'} at ${issue?.path.join('.') || '(root)'}`,
     );
     return new GatewayError(
       'unusable_output',
-      `${lane} returned something that is not a transcript.`,
+      `${step} returned something that is not a transcript.`,
       true,
     );
   }
@@ -252,6 +264,13 @@ function audioType(mimeType: string): { format: string; mimeType: string } {
   return AUDIO_TYPES[mimeType] ?? { format: mimeType.split('/')[1] ?? 'wav', mimeType };
 }
 
+/** Both models of the backup route, shortened evenly enough that neither is lost to the column. */
+function joinModels(stt: string, text: string): string {
+  const room = MODEL_COLUMN_LENGTH - 1;
+  const first = stt.slice(0, Math.max(Math.floor(room / 2), room - text.length));
+  return `${first}+${text.slice(0, room - first.length)}`;
+}
+
 function recordingLength(request: TranscriptionRequest): string {
   return `Recording length: ${Math.round(request.durationMs / 1000)} seconds.`;
 }
@@ -260,7 +279,7 @@ function recordingLength(request: TranscriptionRequest): string {
  * Some models wrap JSON in a Markdown fence even when a schema was requested.
  * The fence is removed; the JSON inside is taken exactly as written.
  */
-function parseJson(lane: string, content: string): unknown {
+function parseJson(step: string, content: string): unknown {
   const text = content
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -269,7 +288,7 @@ function parseJson(lane: string, content: string): unknown {
     return JSON.parse(text) as unknown;
   } catch {
     // The parser's own message quotes the input, so it is not passed on.
-    throw new GatewayError('unusable_output', `${lane} did not return JSON.`, true);
+    throw new GatewayError('unusable_output', `${step} did not return JSON.`, true);
   }
 }
 
@@ -305,7 +324,7 @@ function readSpeech(
   if (!parsed.success || usable.length === 0) {
     throw new GatewayError(
       'unusable_output',
-      `${STT_LANE} returned no usable timed segments.`,
+      `${STT_STEP} returned no usable timed segments.`,
       false,
     );
   }
@@ -313,7 +332,7 @@ function readSpeech(
   return {
     segments: usable,
     language: parsed.data.language ?? null,
-    model: parsed.data.model || STT_LANE,
+    model: parsed.data.model || STT_MODEL,
   };
 }
 
@@ -394,7 +413,7 @@ const METADATA_RESPONSE_SCHEMA = {
 
 /**
  * The shape is spelled out in prose as well as declared as a schema, because not
- * every model behind a lane enforces the schema.
+ * every model behind the gateway enforces the schema.
  */
 const AUDIO_INSTRUCTION = [
   'You transcribe screen recordings and summarise them.',
